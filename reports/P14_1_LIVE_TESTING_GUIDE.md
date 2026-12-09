@@ -2,7 +2,7 @@
 
 Run all commands from the project root in a KDE Plasma XWayland terminal (with webcam connected):
 ```bash
-cd /home/dipesh/Documents/Dipesh/NRL_Project
+cd .
 ```
 
 > [!IMPORTANT]

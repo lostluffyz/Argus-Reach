@@ -1,5 +1,65 @@
 # Session Checkpoint — NRL_ARGUS
 
+## 2026-12-09 — Complete Repository Audit & Eye-Selection Recovery (`246/246` Tests Green; Live Operator Validation Pending)
+
+- **Backup & Model Integrity:** Created `/tmp/argus_pre_p26_audit_backup_20261209.tar.gz` (30 MB, 849 entries). Verified `9/9` models via `scripts/setup_models.py --check --strict`; Hand V2 (`0a899e32...`), DS-CNN ONNX (`78fe9393...`), and GazeNet V4 ONNX (`073708f6...`) untouched.
+- **Root-Cause Fixes Applied:**
+  - `src/iot/patient_ui.py`: Advanced `_reach_departure_s` during `TRACKING_LOST` / `cursor_xy=None` / off-screen in `step_cursor` so looking away briefly (`>=0.12s`) cleanly releases `_reach_release_target` before `CONFIRM: Food`.
+  - `scripts/run_argus.py`: Added `discrete_four_target_dict=d4_dict` persistence and post-calibration state/cursor/page reset to the `continuous_2d_approved` branch.
+  - `scripts/run_argus_launcher.py`: Aligned GUI `assist` card with `bash scripts/launch_argus.sh assist` (`--communication-only`, `--calib-points 16`, no `--companion`/`--watch`).
+  - `scripts/run_eye_diagnostic.py`: Set `--calib-points` default to `16`.
+  - `tests/test_p24_optimizations.py` & `tests/test_p25_reliability.py`: Updated `16`-point / `--communication-only` assertions and added `test_reach3_look_away_releases_confirmation_overlap_and_dispatches_once`.
+- **Verification (Observed After Final Edit):**
+  - `compileall`, `bash -n scripts/launch_argus.sh scripts/launch_intel_demo.sh`, `setup_models.py --check --strict` (`9/9`), and `.venv/bin/python -m unittest discover -s tests -q` -> **`246 / 246` passed in `147.690s`**.
+- **Deliverables Generated:** `reports/ARGUS_COMPLETE_REPOSITORY_AUDIT.md`, `reports/ARGUS_FINAL_ENGINEERING_VALIDATION.md`, `docs/ARGUS_FINAL_QUICKSTART.md`.
+- **Status:** **`LIVE VALIDATION PENDING`** — ready for operator live webcam walkthrough of `bash scripts/launch_argus.sh assist` (`[4]` or `[C]` -> `Food` -> `Confirm` -> Smartphone notification) and `bash scripts/launch_argus.sh drive`. Physical motor output strictly **`STOP`**.
+
+## 2026-12-08 — P25 Final Functionality, Real-Time Optimization & Reliability (Live Operator Validation Pending)
+
+- **Audit & Backup:** Verified backup created at `/tmp/p25_pre_audit_backup_20261208.tar.gz` (42 MB, 1,523 entries); baseline SHA-256 hashes recorded in `reports/P25_ROOT_CAUSE_AUDIT.md`.
+- **Architecture Simplification:** `bash scripts/launch_argus.sh assist` now runs with `--communication-only` and without `--watch` / `--companion` (preserving Watch & Companion in `gui`); `drive` remains isolated from Gaze/Face models.
+- **Real-Time Optimization:** Rate-limited camera/window identity checks (`0.5 s`) and RSS checks (`0.5 s`), cached window geometry, and paced the GUI loop (~60 Hz) in `scripts/run_argus.py`. Measured Logitech C930e (`640x480 MJPG`): `30.1 FPS` capture, `26.7 Hz` unique gaze updates (`threads=2`), `46.4 / 63.4 ms` median/p95 observation age.
+- **Eye Control, Calibration & IoT Fixes:** Fixed `BLINK_HOLD` unreachable guard in `src/iot/patient_ui.py`, separated stale async gaze observation handling from camera health in `scripts/run_argus.py`, increased `DiscreteTargetStabilizer` transient-ambiguity tolerance (`max_history=5`), enforced `frame_id` + `duplicate_eps=1e-6` duplicate-frame rejection in calibration, added post-calibration reset + Page 0 return + `GAZE READY`, and added deterministic `selection_state`. Measured 9-request Care IoT HTTP end-to-end latency: `3.39 ms` median, `23.66 ms` max.
+- **Hand & Simulator:** Benchmarked `MotionV4` (`0.056 ms`/step) vs V2-only (`0.151 ms`/step) with immediate `STOP` / latched E-STOP; included `motion_v4.step` duration in `infer_ms` in `scripts/run_hand_simulator_live.py`.
+- **Reports Added:** `reports/P25_ROOT_CAUSE_AUDIT.md`, `reports/P25_REALTIME_PERFORMANCE.md`, `reports/P25_BEFORE_AFTER_BENCHMARKS.md`, `reports/P25_EYE_INTERACTION_VALIDATION.md`, `reports/P25_MULTI_USER_VALIDATION.md`, `reports/P25_HAND_GESTURE_VALIDATION.md`, `reports/P25_IOT_END_TO_END_VALIDATION.md`, `reports/P25_FINAL_READINESS_REPORT.md`.
+- **Status:** Automated tests & hardware-in-loop benchmarks verified; **LIVE VALIDATION PENDING** operator walkthrough of Assist & Drive. Physical motor output strictly **`STOP`**.
+
+## 2026-12-08 — P24.3 Real-Time Optimization & Multi-User Gaze Reliability Complete (`240/240` Tests Green)
+
+- **Real-Time Optimization:** Added `AsyncGazeInferenceWorker` ([async_gaze.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/runtime/async_gaze.py)) with `LatestFrameSlot`, stale prediction rejection (`max_age_s=0.35s`), mode-specific inference suspension, decoupled 58.82 FPS UI rendering (`1.388 ms` median, `1.804 ms` p95), and `DiscreteTargetStabilizer` in [run_argus.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/scripts/run_argus.py).
+- **Multi-User Profiles & Calibration Isolation:** Added [patient_profiles.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/gaze/patient_profiles.py) (`p001`, `p002`, `guest` temp cleanup), launcher profile selector ([run_argus_launcher.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/scripts/run_argus_launcher.py)), live `[U]` profile switching with full state/classifier reset, and nested-CV 4-target model selection (`select_and_evaluate_four_target_classifiers`) in [discrete_four_target.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/gaze/discrete_four_target.py).
+- **Measured Live C930e Pipeline:** `29.96 FPS` capture (`640x480 MJPG`), `33.23 Hz` async gaze inference, `58.82 FPS` decoupled UI render.
+- **Verification:** `.venv/bin/python -m unittest discover -s tests -v` -> **`240 / 240` passed**; physical motor output strictly **`STOP`**.
+- **Reports Added:** `reports/P24_3_PERFORMANCE_BASELINE.md`, `reports/P24_3_REALTIME_OPTIMIZATION.md`, `reports/P24_3_MULTI_USER_CALIBRATION.md`, `reports/P24_3_BEFORE_AFTER_BENCHMARKS.md`, `reports/P24_3_FINAL_VALIDATION.md`.
+
+## 2026-12-08 — P23.1 Recovery & P24 Final Engineering Complete (`232/232` Tests Green)
+
+- **Recovered & Completed P23.1:** Audited interrupted Codex CLI changes (`reports/P23_1_CODEX_RECOVERY_AUDIT.md`), preserved all 46 modified/untracked files, fixed `scripts/launch_argus.sh` (`--camera-consent` prompt/pass-through for `assist`, `gazenet_v4_onnx` default for `eye-lab`, `--motion-v4` on `drive`), updated `scripts/run_p20_platform.py` `gaze_primary` to `gazenet_v4_onnx`, and added Brief 4-step seizure first-aid checklist + clinician disclaimer to `POSSIBLE_SEIZURE` alerts in `src/iot/web/care.js`.
+- **P24 Optimizations Implemented:**
+  - **P24-A Real-Time:** Added 6-entry static-base LRU UI cache in `src/iot/patient_ui.py` (`1200x900` render `20.90 ms -> 1.63 ms` p95, `800x480` `9.22 ms -> 1.05 ms` p95) and wired `LatestFrameSlot` non-blocking capture into `scripts/run_hand_simulator_live.py` and `scripts/run_eye_diagnostic.py`.
+  - **P24-B V4 Gaze:** Added `OneEuroConfidenceGazeFilter` (`69.02%` jitter reduction, `40.0 ms` saccade delay, `1.67%` overshoot, `0.0088` low-conf drift) and integrated it into `GazeCursorSmoother` (`src/gaze/screen_calibration.py`).
+  - **P24-C Hand Motion:** Benchmarked Hand V2 vs `ARGUSMotionV4Hybrid` (`0.67%` false movement rate, `100.0%` stop safety rate on `p001` `s05`/`s06`) and enabled `--motion-v4` on `drive` in `scripts/launch_argus.sh` and `scripts/run_argus_launcher.py`.
+- **Verification Results (Observed After Final Code Edit):**
+  - `compileall`, `bash -n`, `node --check`, `scripts/setup_models.py --check` (`9/9` verified) -> clean.
+  - `.venv/bin/python -m unittest discover -s tests -v` -> **`232 / 232` passed in `122.073s`** (`0` failures, `0` errors, `0` skipped).
+  - Browser E2E (`bash /tmp/argus-p23-browser/run.sh`) -> **PASS** (`0` runtime errors, 390/1280px).
+  - Real-time endurance (`scripts/run_realtime_endurance_test.py --mode 60s`) -> **PASS** (`60.114s`, `600` steps, `0` errors, `0` unexpected moves, RSS `271.23 -> 273.63 MB`, physical output `STOP`).
+- **Reports & Guides Added:** `reports/P23_1_*.md`, `reports/P24_*.md`, `docs/P23_1_COMPLETE_TESTING_GUIDE.md`, `docs/P24_FINAL_APPLICATION_GUIDE.md`.
+- **Hardware Safety Status:** Physical motor output strictly **`STOP`**.
+
+## 2026-12-08 — Experimental GazeNet V4 and camera selection verified
+
+- V4 ONNX and PyTorch use the verified private release and the trainer’s RGB unit scaling. V1 DS-CNN remains the normal neural default. The ONNX graph and sidecar are verified together.
+- Stable capture paths, capture capability diagnostics and a launcher camera selector are integrated. V4, V1 and Assist opened the Logitech stable path in bounded live tests. HP and Logitech capture were verified independently.
+- Camera/backend/screen calibration scopes and existing layout approvals remain enforced. The full isolated suite passed 223 tests. Physical motor output remained STOP.
+- See `docs/V4_COMPLETE_TESTING_GUIDE.md` and the four V4 reports. Physical Pi testing and operator calibration remain pending.
+
+## 2026-12-08 — ARGUS UI/UX frontend milestone
+
+- The Tk launcher, OpenCV applications and ARGUS Care share the supplied ARGUS brand. Care prioritizes requests and alerts and supports keyboard navigation, labelled forms, status feedback and reduced motion.
+- Tested native compact layouts and simulated STOP/E-STOP screens, browser layouts from 320 to 1280 px and loopback care workflows. The isolated regression suite passed 218 tests. Physical output remained STOP.
+- The implementation report and synthetic captures are in `ARGUS_UI_UX_REDESIGN_REPORT.md` and `reports/argus_ui_screenshots/`. Physical Pi and representative operator accessibility checks remain pending.
+
 ## 2026-12-08T17:50+05:30 — Milestone P22 Complete (Public GitHub Release Engineering & Raspberry Pi 4B Deployment Prep)
 
 - **Current Milestone:** **P22 Release Staging & Verification Complete (`PUBLIC_RELEASE_BLOCKED` pending only owner top-level `LICENSE` file selection; all technical/privacy/clean-staging gates passed).**
@@ -223,3 +283,42 @@ cd /home/dipesh/Documents/Dipesh/NRL_Project
 # Stage Lightweight 12.5 MB Raspberry Pi 4B Runtime Bundle
 .venv/bin/python scripts/package_pi_deployment.py --out-dir /tmp/nrl_argus_pi4_bundle --overwrite
 ```
+
+## Windows Desktop Preview Follow-up (2026-12-09)
+
+- Added Windows display-size detection and aspect-preserving downscaling for oversized canvases.
+- Mobility Sim and Diagnostics now receive the live camera preview without requiring Assist PiP; Windows capture tries DirectShow then Media Foundation using the same selected camera index.
+- Verified Python compilation, 14 focused tests (11 passed, 3 Linux-only skipped), package consistency, and the headless seven-stage simulated demo. Physical motor output remained STOP. A live webcam preview still requires an operator run with camera consent.
+
+## ARGUS Control Center Follow-up (2026-12-09)
+
+- Expanded the existing branded Tk launcher into the desktop entry point with quick-open buttons for Assist, Eye Tracking, Hand Gestures, and Drive Sim, plus a separate Hand Gesture Lab card.
+- Added `Launch_ARGUS_Control_Center.bat` as a double-click Windows entry point.
+- Added non-probing Windows camera index selection and screen-sized launcher geometry/type. Existing module commands and runtime logic were preserved.
+- Verification: compileall passed; 12 focused branding/readiness tests passed; launcher `--dry-run` resolved all 12 module scripts, including Eye Lab V4 and Hand Gesture Lab. Camera hardware was not opened during verification.
+
+## Beginner Launcher View (2026-12-09)
+
+- The default control-center view now shows four plain-language choices: Messages, Eye tracking, Hand signs, and Simulator. Technical module names and camera/model/session settings stay available under “More tools and settings.”
+- Added short explanations and simple start/status wording. The mode selection still routes to the same existing scripts and process manager.
+- Verified simple/advanced toggling, all four quick-mode selections, compileall, and the focused branding/readiness suite. No camera modules were started.
+
+## Control Center Polish and Care URL (2026-12-09)
+
+- Refined the beginner home view with a curved welcome banner, rounded mode cards, and a responsive Care dashboard panel displaying `http://127.0.0.1:8765/` as a clickable local link.
+- Clicking the Care link starts the existing Care dashboard process if needed, then opens the localhost URL. It uses Care's normal database mode so this UI action does not create a demo-session folder.
+- The existing Care site and application logic were not changed. Visual verification showed the link opens the browser; a full dashboard HTTP check could not complete in this sandbox because it blocks writes to the project's existing Care SQLite database.
+- Focused branding/readiness tests and Python compilation passed. No camera or physical motor mode was started.
+
+## Eye-Driven Message Screen Visual Refresh (2026-12-09)
+
+- Updated the native patient message screen chrome with ARGUS-branded page hierarchy, progress indicators, rounded status and camera pills, rounded shadowed request cards, category accent colors, and a clear footer panel.
+- Existing page titles, request wording, target rectangles, hit areas, dwell timing, confirmation steps, calibration controls, and request logic remain unchanged.
+- Previewed the screen at 1200x900 and 480x320, including a gaze-blocked warning and dwell feedback. The targeted reach and patient interaction suites passed against the updated renderer. Camera and hardware were not started.
+
+## Calibration Recommendation Activation Fix (2026-12-09)
+
+- Fixed startup and the calibration summary Enter action: when the current layout fails validation but the saved profile or summary recommends an approved layout, ARGUS switches to that validated layout. Enter also resets gaze/dwell filters before enabling selection.
+- If no layout passed calibration, gaze stays blocked. The current layout remains selected if it is already approved.
+- Regression coverage verifies current-layout priority, validated fallback selection, and refusal of unapproved recommendations.
+- Verification: syntax/whitespace checks passed; all 8 focused gaze-interaction and live integration tests passed with the patched module. The live integration test used an injected camera source; no physical webcam or motor was activated.

@@ -1005,6 +1005,7 @@ def save_screen_calibration(
     preprocessing_version: Optional[str] = None,
     calibration_v4_metrics: Optional[Dict[str, Any]] = None,
     layout_approvals: Optional[Dict[str, Any]] = None,
+    discrete_four_target: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Persist fitted screen calibrator + backend, checkpoint hash & window geometry metadata."""
     out = Path(path)
@@ -1033,6 +1034,8 @@ def save_screen_calibration(
         payload["quadrant_accuracy"] = float(quadrant_accuracy)
     if layout_approvals is not None:
         payload["layout_approvals"] = dict(layout_approvals)
+    if discrete_four_target is not None:
+        payload["discrete_four_target"] = dict(discrete_four_target)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -1123,7 +1126,9 @@ def load_screen_calibration(
             "discrete_fallback_enabled": bool(payload.get("discrete_fallback_enabled", False)),
             "horizontal_only_approved": bool(payload.get("horizontal_only_approved", False)),
             "horizontal_accuracy": float(payload.get("horizontal_accuracy", 0.0)),
+            "discrete_four_target": payload.get("discrete_four_target"),
             "layout_approvals": payload.get("layout_approvals"),
+            "calibration_v4_metrics": payload.get("calibration_v4_metrics"),
             "schema_version": schema,
         }
     except Exception:
@@ -1361,24 +1366,33 @@ def build_large_communication_tiles() -> Tuple[CommunicationTile, ...]:
 
 
 class GazeCursorSmoother:
-    """Velocity-adaptive EMA cursor smoother with deadzone and blink/tracking-loss safety."""
+    """Velocity-adaptive 1-Euro + confidence-gated cursor smoother with blink/tracking-loss safety."""
 
     def __init__(
         self,
         *,
         alpha_slow: float = 0.28,
         alpha_fast: float = 0.65,
-        deadzone_norm: float = 0.006,
+        deadzone_norm: float = 0.005,
         fast_delta_norm: float = 0.08,
         blink_hold_max_s: float = 0.45,
+        min_cutoff: float = 1.1,
+        beta: float = 4.0,
     ) -> None:
+        from src.gaze.temporal import OneEuroConfidenceGazeFilter
+
         self.alpha_slow = float(alpha_slow)
         self.alpha_fast = float(alpha_fast)
         self.deadzone_norm = float(deadzone_norm)
         self.fast_delta_norm = float(fast_delta_norm)
         self.blink_hold_max_s = float(blink_hold_max_s)
+        self._filter = OneEuroConfidenceGazeFilter(
+            min_cutoff=min_cutoff,
+            beta=beta,
+            deadzone_norm=self.deadzone_norm,
+            blink_hold_max_s=self.blink_hold_max_s,
+        )
         self._pos: Optional[Tuple[float, float]] = None
-        self._closed_since_s: Optional[float] = None
 
     @property
     def current_position(self) -> Optional[Tuple[float, float]]:
@@ -1386,7 +1400,7 @@ class GazeCursorSmoother:
 
     def reset(self) -> None:
         self._pos = None
-        self._closed_since_s = None
+        self._filter.reset()
 
     def update(
         self,
@@ -1404,33 +1418,12 @@ class GazeCursorSmoother:
         - `"BLINK_HOLD"`: brief natural blink (< blink_hold_max_s); freezes position & pauses dwell.
         - `"TRACKING_LOST"`: face lost or prolonged closure; hides cursor & cancels dwell.
         """
-        if not face_detected:
-            self.reset()
-            return None, "TRACKING_LOST"
-
-        if not eyes_open or raw_xy is None:
-            if self._closed_since_s is None:
-                self._closed_since_s = float(now_s)
-            if (float(now_s) - self._closed_since_s) >= self.blink_hold_max_s:
-                self.reset()
-                return None, "TRACKING_LOST"
-            return self._pos, "BLINK_HOLD" if self._pos is not None else "TRACKING_LOST"
-
-        self._closed_since_s = None
-        rx = max(0.0, min(1.0, float(raw_xy[0])))
-        ry = max(0.0, min(1.0, float(raw_xy[1])))
-        if self._pos is None:
-            self._pos = (rx, ry)
-            return self._pos, "ACTIVE"
-
-        dist = math.hypot(rx - self._pos[0], ry - self._pos[1])
-        if dist < self.deadzone_norm:
-            return self._pos, "ACTIVE"
-
-        t = min(1.0, dist / max(self.fast_delta_norm, 1e-6))
-        alpha = self.alpha_slow + t * (self.alpha_fast - self.alpha_slow)
-        alpha *= max(0.35, min(1.0, float(confidence)))
-        nx = self._pos[0] + alpha * (rx - self._pos[0])
-        ny = self._pos[1] + alpha * (ry - self._pos[1])
-        self._pos = (max(0.0, min(1.0, nx)), max(0.0, min(1.0, ny)))
-        return self._pos, "ACTIVE"
+        pos, state = self._filter.update(
+            raw_xy,
+            face_detected=face_detected,
+            eyes_open=eyes_open,
+            now_s=now_s,
+            confidence=confidence,
+        )
+        self._pos = pos
+        return pos, state

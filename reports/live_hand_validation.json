@@ -1,0 +1,41 @@
+{
+  "scope": "GENUINE_LIVE_INTERACTIVE_HAND_TEST",
+  "classes": {
+    "open_palm": {
+      "samples": 20,
+      "raw_matches": 0,
+      "recall": 0.0
+    },
+    "closed_fist": {
+      "samples": 20,
+      "raw_matches": 0,
+      "recall": 0.0
+    },
+    "point_up": {
+      "samples": 20,
+      "raw_matches": 0,
+      "recall": 0.0
+    },
+    "point_left": {
+      "samples": 20,
+      "raw_matches": 0,
+      "recall": 0.0
+    },
+    "point_right": {
+      "samples": 20,
+      "raw_matches": 0,
+      "recall": 0.0
+    },
+    "point_down": {
+      "samples": 20,
+      "raw_matches": 0,
+      "recall": 0.0
+    },
+    "other_hand": {
+      "samples": 20,
+      "raw_matches": 7,
+      "recall": 0.35
+    }
+  },
+  "false_movement_activations": 45
+}

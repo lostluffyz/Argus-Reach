@@ -5,7 +5,7 @@ import logging
 import math
 from pathlib import Path
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 import numpy as np
 import torch
@@ -21,8 +21,11 @@ from src.gaze.calibration import (
 )
 from src.gaze.datasets import extract_live_eye_crops_and_geom, preprocess_eye_crop
 from src.gaze.estimator import GeometricGazeEstimator
+from src.gaze.v4_release import (
+    V4_BACKENDS, V4_ONNX, V4_PREPROCESSING, prepare_v4_eye, v4_default_path,
+    validate_v4_onnx_session, verify_v4_artifact,
+)
 from src.gaze.gaze_net import (
-    ARGUSGazeNet,
     EYE_CROP_HEIGHT,
     EYE_CROP_WIDTH,
     FACE_GEOM_DIM,
@@ -47,6 +50,7 @@ SUPPORTED_GAZE_BACKENDS: tuple[str, ...] = (
     "gazenet_mobilenetv3_full",
     "gazenet_mobilenetv3_onnx",
     "gazenet_v3",
+    *V4_BACKENDS,
     "hybrid_gaze_v2",
     "onnx",
     "mobilegaze_mobilenetv2",
@@ -153,7 +157,7 @@ class GazeInferenceEngine:
     def __init__(self, config: Optional[GazeInferenceConfig] = None) -> None:
         self.config = config or GazeInferenceConfig()
         self._estimator = GeometricGazeEstimator()
-        self._pt_model: Optional[ARGUSGazeNet] = None
+        self._pt_model: Optional[torch.nn.Module] = None
         self._ort_session: Optional[Any] = None
         self._mg_pt_model: Optional[Any] = None
         self._mg_ort_session: Optional[Any] = None
@@ -221,7 +225,9 @@ class GazeInferenceEngine:
 
         from src.runtime.paths import resolve_model_path
 
-        if self.config.gaze_calibration_path is not None:
+        req_backend = self.config.backend.strip().lower()
+        # V4 uses only its calibrated screen mapping; the V1 geometric profile cannot scope it.
+        if self.config.gaze_calibration_path is not None and req_backend not in V4_BACKENDS:
             resolved_cal = resolve_model_path(self.config.gaze_calibration_path)
             if resolved_cal.is_file():
                 try:
@@ -238,11 +244,44 @@ class GazeInferenceEngine:
                 except Exception as exc:
                     logger.warning("Ignored invalid gaze calibration (%s): %s", resolved_cal, exc)
 
-        req_backend = self.config.backend.strip().lower()
         if req_backend == "geometric":
             return True
 
         ckpt = self.config.checkpoint_path
+        if req_backend in V4_BACKENDS:
+            try:
+                path = resolve_model_path(ckpt if ckpt is not None else v4_default_path(req_backend))
+                identity = verify_v4_artifact(path, req_backend)
+                threads = max(1, min(4, int(self.config.cpu_threads)))
+                if req_backend == V4_ONNX:
+                    import onnxruntime as ort
+
+                    options = ort.SessionOptions()
+                    options.intra_op_num_threads = threads
+                    options.inter_op_num_threads = 1
+                    session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
+                    validate_v4_onnx_session(session)
+                    self._ort_session = session
+                    self._ort_geom_name, self._ort_out_name = "geometry", "gaze"
+                else:
+                    from src.gaze.gaze_net_v4 import load_v4_checkpoint
+
+                    torch.set_num_threads(threads)
+                    self._pt_model = load_v4_checkpoint(path)
+                self._active_backend = req_backend
+                self._checkpoint_sha256 = identity
+                self._metadata = {
+                    "checkpoint_path": str(path),
+                    "preprocessing_version": V4_PREPROCESSING,
+                    "experimental_not_promoted": True,
+                }
+                return True
+            except Exception as exc:
+                self._last_error = f"Experimental GazeNet V4 unavailable ({exc})"
+                logger.warning(self._last_error)
+                self._fallback_active = bool(self.config.allow_geometric_fallback)
+                return self._fallback_active
+
         if req_backend in ("pytorch", "gazenet_ds_cnn", "gazenet_ds_cnn_full", "gazenet_mobilenetv3", "gazenet_mobilenetv3_full"):
             try:
                 if ckpt is None:
@@ -544,23 +583,19 @@ class GazeInferenceEngine:
             "gazenet_mobilenetv3",
             "gazenet_mobilenetv3_full",
             "gazenet_v3",
+            *V4_BACKENDS,
             "onnx",
             "gazenet_ds_cnn_onnx",
             "gazenet_mobilenetv3_onnx",
         ) and frame_bgr is not None and raw_face_landmarks is not None:
-            prepared = self._prepare_gazenet_inputs(frame_bgr, face_result, raw_face_landmarks)
+            prepared = self._prepare_gazenet_inputs(
+                frame_bgr, face_result, raw_face_landmarks, v4=self._active_backend in V4_BACKENDS,
+            )
             if prepared is not None:
                 le_t, re_t, fg_t = prepared
                 t0 = time.perf_counter()
                 v3_sigma_deg: Optional[float] = None
-                if self._ort_session is not None and self._active_backend in ("onnx", "gazenet_ds_cnn_onnx", "gazenet_mobilenetv3_onnx"):
-                    geom_key = getattr(self, "_ort_geom_name", "face_geom")
-                    out_key = getattr(self, "_ort_out_name", "yaw_pitch_rad")
-                    yp = self._ort_session.run(
-                        [out_key],
-                        {"left_eye": le_t, "right_eye": re_t, geom_key: fg_t},
-                    )[0][0]
-                elif self._pt_model is not None and self._active_backend == "gazenet_v3" and hasattr(self._pt_model, "forward_with_uncertainty"):
+                if self._pt_model is not None and self._active_backend == "gazenet_v3" and hasattr(self._pt_model, "forward_with_uncertainty"):
                     with torch.no_grad():
                         pred_t, log_var_t = self._pt_model.forward_with_uncertainty(
                             torch.from_numpy(le_t),
@@ -569,13 +604,8 @@ class GazeInferenceEngine:
                         )
                         yp = pred_t.squeeze(0).numpy()
                         v3_sigma_deg = float(torch.sqrt(torch.sum(torch.exp(log_var_t), dim=1)).item()) * (180.0 / math.pi)
-                elif self._pt_model is not None:
-                    with torch.no_grad():
-                        yp = self._pt_model(
-                            torch.from_numpy(le_t),
-                            torch.from_numpy(re_t),
-                            torch.from_numpy(fg_t),
-                        ).squeeze(0).numpy()
+                elif self._ort_session is not None or self._pt_model is not None:
+                    yp = self.predict_gazenet_tensors(le_t, re_t, fg_t)[0]
                 else:
                     yp = None
                 lat_ms = (time.perf_counter() - t0) * 1000.0
@@ -670,11 +700,29 @@ class GazeInferenceEngine:
             inference_latency_ms=round(lat_ms, 3),
         )
 
+    def predict_gazenet_tensors(
+        self, left_eye: np.ndarray, right_eye: np.ndarray, geometry: np.ndarray,
+    ) -> np.ndarray:
+        """Run an initialized GazeNet on prepared batch-one tensors."""
+        if self._ort_session is not None:
+            return self._ort_session.run(
+                [self._ort_out_name],
+                {"left_eye": left_eye, "right_eye": right_eye, self._ort_geom_name: geometry},
+            )[0]
+        if self._pt_model is not None:
+            with torch.inference_mode():
+                return self._pt_model(
+                    torch.from_numpy(left_eye), torch.from_numpy(right_eye), torch.from_numpy(geometry),
+                ).numpy()
+        raise RuntimeError("No GazeNet tensor backend is initialized")
+
     @staticmethod
     def _prepare_gazenet_inputs(
         frame_bgr: Optional[np.ndarray],
         face_result: Optional[FaceLandmarkResult],
         raw_face_landmarks: Optional[Any],
+        *,
+        v4: bool = False,
     ) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
         if frame_bgr is None or face_result is None or raw_face_landmarks is None:
             return None
@@ -691,6 +739,8 @@ class GazeInferenceEngine:
         if extracted is None:
             return None
         le_rgb, re_rgb, fg_8d = extracted
+        if v4:
+            return prepare_v4_eye(le_rgb), prepare_v4_eye(re_rgb), fg_8d[None, ...]
         return (
             preprocess_eye_crop(le_rgb, is_bgr=False)[None, ...],
             preprocess_eye_crop(re_rgb, is_bgr=False)[None, ...],

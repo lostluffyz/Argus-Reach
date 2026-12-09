@@ -1,5 +1,15 @@
 # Project Progress — NRL_ARGUS
 
+## 2026-12-08 — Experimental V4 integration and camera fix complete
+
+- The two V4 backends are opt-in for gaze communication. Camera capability checks, explicit stable selection, Camera/Face Landmarker diagnostics and V4 private provisioning are integrated across the primary applications and Pi workflow.
+- Local benchmark, observed camera checks and parity measurements are documented. V1 remains the default neural model, and Hand V2 and physical STOP behavior were preserved. Regression result was 223 passed.
+
+## 2026-12-08 — ARGUS branded UI/UX implementation complete
+
+- Shipped an in-repository redesign for Launcher, Assist, Drive, Eye Lab, Diagnostics, Companion, Watch and Care. Brand tokens and assets are shared across native and web interfaces. Backend contracts, trained models and motor interlocks are preserved.
+- Isolated regression checks passed 218 tests. Camera-free native smoke tests and the Care browser workflow passed. See `ARGUS_UI_UX_REDESIGN_REPORT.md` for launch commands, before/after captures, performance measurements and limitations.
+
 ## 2026-12-08T17:50+05:30 — P22 Public GitHub Release Engineering & Raspberry Pi 4B Deployment Complete
 
 - **Audit, Licensing & Hygiene:** Completed `P22` audit (`0` existing Git commits, excluded `.venv`, `data/`, `backup/`, `caregiver_requests.db`, `p001` calibrations, legacy zips, and binary weights `.pt`/`.onnx`/`.task` due to `MPIIFaceGaze` `CC BY-NC-SA 4.0` / `p001` consent separation). Published `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `THIRD_PARTY_NOTICES.md`, `docs/DATASET_LICENSES.md`, `docs/MODEL_LICENSES.md`, `docs/LICENSE_DECISION.md`, `.gitignore`, `.gitattributes`, `.env.example`, and `.github/workflows/ci.yml`.
@@ -87,3 +97,42 @@
 4. **Milestone D & E — Calibration V5 & Target Selection (`src/gaze/calibration_v5.py`, `src/gaze/screen_estimation.py`, `reports/P14_PERSONALIZED_CALIBRATION_REPORT.json`):** Grouped-CV simplicity preference preventing MLP overfitting, adaptive high-error region refinement targets, 5-anchor `QuickOffsetRecalibrator`, WebGazer-style `Direct2DScreenEstimator.adapt_few_shot`, and `TargetSelectionPipeline` with `NEUTRAL` / `UNKNOWN` abstention.
 5. **Milestones F, G & H — Simulator V4, Handedness & Emergency STOP (`scripts/run_simulator.py`, `docs/P14_MOBILITY_SIMULATOR_GUIDE.md`, `reports/P14_HAND_RECOGNITION_REPORT.json`):** Added heading compass dial, canonical movement blocker labels (`DISARMED`, `LOW CONFIDENCE`, `UNSTABLE GESTURE`, `HAND TRACKING LOST`, `AMBIGUOUS HANDS`, `STALE COMMAND`, `EMERGENCY STOP LATCHED`), confident-only handedness stabilization propagation, `num_hands=2` ambiguity protection, and persistent latched Emergency STOP recovery instructions returning strictly to `DISARMED`.
 6. **Milestones I & J — GazeNet V4 & Raspberry Pi 4B Bundle (`scripts/build_colab_v4_package.py`, `scripts/package_pi_deployment.py`, `reports/P14_MODEL_PERFORMANCE_REPORT.md`, `reports/P14_PI_DEPLOYMENT_REPORT.md`):** Added blur/upper-eyelid occlusion augmentation and teacher distillation to `exports/ARGUS_GazeNet_V4_Colab.zip`; built lightweight `12.53 MB` (`98`-file) stripped Pi 4B runtime packager vs `1.6 GB` repo; benchmarked Ryzen 5 CPU thread sweep (`1, 2, 4`), confirming `threads=2` FP32 DS-CNN ONNX + Hand V2 baseline.
+
+## Windows Desktop Preview Follow-up (2026-12-09)
+
+- Added Windows active-display detection and aspect-preserving sizing for desktop windows.
+- Mobility Sim and Diagnostics render valid live camera frames in their preview panel. Windows camera capture retries DirectShow and Media Foundation on the selected camera index.
+- Validation: compileall passed; 14 focused tests passed (11 passed, 3 Linux V4L2-only skipped); package consistency and the seven-stage headless demo passed, with physical output STOP. Live webcam preview remains to be confirmed on the user’s camera after explicit consent.
+
+## ARGUS Control Center Follow-up (2026-12-09)
+
+- Extended the existing branded desktop launcher with prominent quick-open choices for Assist, Eye Tracking, Hand Gestures, and Drive Sim, while retaining the full module list and start/stop controls.
+- Added a double-click Windows starter, `Launch_ARGUS_Control_Center.bat`.
+- Added a Hand Gesture Lab entry and safe Windows camera-index choices that do not probe hardware until a selected module opens it after consent.
+- The launcher now sizes its initial window and text from the available display. Runtime behavior and the Care website were left unchanged.
+- Validation: compileall passed; 12 focused branding/readiness tests passed; `run_argus_launcher.py --dry-run` reported all 12 module scripts available. Webcam preview still needs operator confirmation on the target device.
+
+## Beginner Launcher View (2026-12-09)
+
+- The front screen now offers four simple choices—Messages, Eye tracking, Hand signs, and Simulator—with a brief explanation of each.
+- Advanced modules and technical settings are hidden under “More tools and settings” and remain available there.
+- The existing module scripts, camera-consent prompt, and process controls are retained. The launcher was visually checked in both simple and expanded views; no camera mode was launched.
+
+## Control Center Polish and Care URL (2026-12-09)
+
+- Updated the desktop launcher's home screen with a curved hero banner, rounded mode cards, and an always-visible Care dashboard panel linking to `http://127.0.0.1:8765/`.
+- Selecting the link starts the existing Care dashboard process when it is not already running, then opens the local page. The normal Care database mode is retained; no website assets or main runtime logic were changed.
+- Verification: Python compilation and focused UI/readiness tests passed. Visual inspection confirmed the new layout and browser launch. The isolated sandbox prevented the Care process from writing its SQLite database, so live page response needs confirmation in a normal user-launched run.
+
+## Eye-Driven Message Screen Visual Refresh (2026-12-09)
+
+- Restyled the native eye-driven request screen with an ARGUS page header, page progress bars, camera and status badges, rounded cards with category accents, clearer hover/dwell emphasis, and a compact footer bar.
+- The existing page names, user instructions, target geometry, gaze navigation and confirmation logic were preserved.
+- Validation: previewed at 1200x900 and 480x320 with calibration warning and dwell feedback; 9 targeted reach/patient tests passed against the refreshed renderer. No camera was opened.
+
+## Calibration Recommendation Activation Fix (2026-12-09)
+
+- Startup and calibration summary Enter now activate the recommended layout only when its validation gate passes. This fixes the prior mismatch where the summary said Enter would switch, but the handler rechecked only the currently selected layout and left gaze blocked.
+- When the current layout is already approved it stays selected; when no option passed calibration selection remains blocked. Gaze and dwell filters reset on an approved switch.
+- Regression coverage added for this layout choice.
+- Validation: all 8 focused gaze interaction/live integration tests passed; syntax and whitespace checks passed. Tests used an injected camera source only; no physical camera or motor was activated.

@@ -1,6 +1,6 @@
 # NRL_ARGUS Personalized Adaptive Gaze Calibration Guide
 
-Implementations: [src/gaze/screen_calibration.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/gaze/screen_calibration.py), [src/gaze/calibration.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/gaze/calibration.py), [src/gaze/calibration_registry.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/gaze/calibration_registry.py), [src/gaze/personalized_dataset.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/gaze/personalized_dataset.py).
+Implementations: [src/gaze/screen_calibration.py](https://github.com/lostluffyz/Argus-Reach/blob/main/src/gaze/screen_calibration.py), [src/gaze/calibration.py](https://github.com/lostluffyz/Argus-Reach/blob/main/src/gaze/calibration.py), [src/gaze/calibration_registry.py](https://github.com/lostluffyz/Argus-Reach/blob/main/src/gaze/calibration_registry.py), [src/gaze/personalized_dataset.py](https://github.com/lostluffyz/Argus-Reach/blob/main/src/gaze/personalized_dataset.py).
 
 ## 1. Supported Calibration Grids & Validation
 - **Grids:** `5`, `9`, `16`, and `25` normalized targets via `get_screen_calibration_targets(num_points, randomize=True)` plus `4` held-out off-grid validation targets (`INDEPENDENT_VALIDATION_TARGETS`).

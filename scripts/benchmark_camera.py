@@ -4,7 +4,6 @@ import argparse
 import json
 import math
 from pathlib import Path
-import resource
 import statistics
 import sys
 import time
@@ -13,6 +12,8 @@ from typing import Any, Callable, Dict, List, Optional
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from src import _resource_compat as resource
 
 from src.camera import CameraSource, OpenCVCamera
 from src.control import SafetyConfig, SafetyController, WheelchairCommand

@@ -71,5 +71,5 @@ bash scripts/launch_argus.sh assist
 bash scripts/launch_argus.sh companion --dashboard-url http://127.0.0.1:8765 --tts
 ```
 
-- Detailed Raspberry Pi setup: [docs/RASPBERRY_PI_INSTALLATION.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/RASPBERRY_PI_INSTALLATION.md)
-- Complete verified command list: [docs/COMMAND_REFERENCE.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/COMMAND_REFERENCE.md)
+- Detailed Raspberry Pi setup: [docs/RASPBERRY_PI_INSTALLATION.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/RASPBERRY_PI_INSTALLATION.md)
+- Complete verified command list: [docs/COMMAND_REFERENCE.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/COMMAND_REFERENCE.md)

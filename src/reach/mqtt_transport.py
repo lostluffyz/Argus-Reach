@@ -423,6 +423,11 @@ class ArgusLinkMQTTBridge:
             self._record_reject(topic, "unauthorized_topic_prefix", env.event_id)
             return False, "unauthorized_topic_prefix", None
 
+        session_id = env.payload.get("session_id")
+        if ((session_id is not None or self.store.session_mode == "demo") and session_id != self.store.session_id):
+            self._record_reject(topic, "care_session_mismatch", env.event_id)
+            return False, "care_session_mismatch", None
+
         now_s = time.time() if now_epoch_s is None else float(now_epoch_s)
         if env.timestamp_s <= 0.0 or abs(now_s - env.timestamp_s) > self.config.max_message_age_s:
             self._record_reject(topic, "stale_timestamp_rejected", env.event_id)
@@ -481,6 +486,13 @@ class ArgusLinkMQTTBridge:
                     resolved_by=str(env.payload.get("by", "mqtt_caregiver")),
                     note=str(env.payload.get("note", "resolved via mqtt")),
                 )
+            elif action == "reply" and env.payload.get("message"):
+                request_id = env.payload.get("request_id")
+                if request_id and not any(r["request_id"] == request_id for r in self.store.filter_requests()):
+                    self._record_reject(topic, "request_not_found", env.event_id)
+                    return
+                self.store.send_caregiver_reply(str(env.payload["message"]), request_id=request_id,
+                                                sent_by=str(env.payload.get("by", "mqtt_caregiver")))
             elif action == "resume_rest_eyes":
                 self.store.trigger_rest_eyes_resume(source="mqtt_reply")
             self.accepted_log.append({"topic": topic, "event_id": env.event_id, "action": action})
@@ -492,7 +504,7 @@ class ArgusLinkMQTTBridge:
                     source=f"mqtt:{env.device_id}",
                     event_id=env.event_id,
                     confidence=env.payload.get("confidence"),
-                    simulated=bool(env.payload.get("simulated", False)),
+                    simulated=(self.store.session_mode == "demo" or bool(env.payload.get("simulated", False))),
                     note=str(env.payload.get("note", "")),
                 )
                 self.accepted_log.append({"topic": topic, "event_id": env.event_id, "event_type": ev_type})
@@ -515,7 +527,7 @@ class ArgusLinkMQTTBridge:
             timestamp_s=now_s,
             sequence_number=seq,
             expires_at_s=now_s + self.config.max_message_age_s,
-            payload=dict(payload),
+            payload=dict(payload, session_id=self.store.session_id),
         )
         ok = self.transport.publish(topic, env.to_json(), retain=retain)
         return ok, env.event_id

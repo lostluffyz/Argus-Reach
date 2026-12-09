@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import sys
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -14,6 +14,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.run_multimodal import resolve_dry_run_motor_packet
+from src.camera.devices import add_camera_arguments, camera_label
+from src.camera.display import fit_canvas_text
+from src.ui import brand
+from src.ui.brand import bgr
 from src.camera import (
     CameraSource,
     OpenCVCamera,
@@ -73,8 +77,8 @@ def render_emergency_stop_banner(
     import cv2
 
     h, w = canvas.shape[:2]
-    cv2.rectangle(canvas, (18, y_top), (w - 18, y_top + 56), (18, 18, 185), -1)
-    cv2.rectangle(canvas, (18, y_top), (w - 18, y_top + 56), (90, 140, 255), 3)
+    cv2.rectangle(canvas, (18, y_top), (w - 18, y_top + 56), bgr(brand.DANGER_SURFACE), -1)
+    cv2.rectangle(canvas, (18, y_top), (w - 18, y_top + 56), bgr(brand.DANGER), 3)
     cv2.putText(canvas, EMERGENCY_STOP_BANNER_LINES[0], (30, y_top + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (255, 255, 255), 2, cv2.LINE_AA)
     cv2.putText(canvas, EMERGENCY_STOP_BANNER_LINES[1], (30, y_top + 46), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (255, 235, 165), 2, cv2.LINE_AA)
 
@@ -95,35 +99,41 @@ def render_simulator_canvas(
     handedness_txt: str = "UNKNOWN",
     handedness_confidence: Optional[float] = None,
     blocker_label: Optional[str] = None,
+    navigation_inset: int = 0,
+    key_legend: Optional[str] = None,
+    tracking_notes: Sequence[str] = (),
 ) -> np.ndarray:
     """Render Mobility Simulator V4: wheelchair animation, compass/speed dials, handedness, blocker & E-STOP banner."""
     import cv2
 
-    canvas = np.full((height, width, 3), (20, 24, 31), dtype=np.uint8)
+    canvas = np.full((height, width, 3), bgr(brand.GRAPHITE), dtype=np.uint8)
     snap = sim.snapshot()
     cfg = sim.config
 
-    pad_x, pad_top, pad_bot = 52, 145, 108
-    arena_px_w = max(200, width - 2 * pad_x)
-    arena_px_h = max(160, height - pad_top - pad_bot)
-    scale = min(arena_px_w / cfg.arena_width_m, arena_px_h / cfg.arena_height_m)
-    ox = (width - int(round(cfg.arena_width_m * scale))) // 2
-    oy = pad_top + (arena_px_h - int(round(cfg.arena_height_m * scale))) // 2
+    emergency = snap.emergency_stop or "EMERGENCY_STOP" in state_label.upper()
+    pad_x, pad_bot = 16, 42
+    pad_top = max(90, navigation_inset + 96) + (60 if emergency else 0)
+    rail_w = max(242, int(width * 0.31)) if width >= 650 else 0
+    arena_space = width - 2 * pad_x - (rail_w + 16 if rail_w else 0)
+    space_h = max(65, height - pad_top - pad_bot)
+    scale = min(arena_space / cfg.arena_width_m, space_h / cfg.arena_height_m)
     aw = int(round(cfg.arena_width_m * scale))
     ah = int(round(cfg.arena_height_m * scale))
+    ox = pad_x + (arena_space - aw) // 2
+    oy = pad_top + (space_h - ah) // 2
 
     def to_px(xm: float, ym: float) -> tuple[int, int]:
         return ox + int(round(xm * scale)), oy + int(round(ym * scale))
 
     # Arena floor & 1m grid
-    cv2.rectangle(canvas, (ox, oy), (ox + aw, oy + ah), (30, 35, 44), -1)
+    cv2.rectangle(canvas, (ox, oy), (ox + aw, oy + ah), bgr(brand.SURFACE), -1)
     for gx in range(1, int(cfg.arena_width_m)):
         px, _ = to_px(float(gx), 0.0)
-        cv2.line(canvas, (px, oy), (px, oy + ah), (44, 50, 62), 1)
+        cv2.line(canvas, (px, oy), (px, oy + ah), bgr(brand.LINE), 1)
     for gy in range(1, int(cfg.arena_height_m)):
         _, py = to_px(0.0, float(gy))
-        cv2.line(canvas, (ox, py), (ox + aw, py), (44, 50, 62), 1)
-    arena_border = (0, 60, 220) if snap.collision_prevented else ((40, 200, 120) if snap.simulated_armed else (110, 160, 140))
+        cv2.line(canvas, (ox, py), (ox + aw, py), bgr(brand.LINE), 1)
+    arena_border = bgr(brand.DANGER if snap.collision_prevented else (brand.SUCCESS if snap.simulated_armed else brand.CONTROL_LINE))
     cv2.rectangle(canvas, (ox, oy), (ox + aw, oy + ah), arena_border, 3 if snap.collision_prevented else 2)
 
     # Obstacles with collision highlight
@@ -132,8 +142,8 @@ def render_simulator_canvas(
         p1 = to_px(obs.x_min, obs.y_min)
         p2 = to_px(obs.x_max, obs.y_max)
         hit_this = col_obs == obs.label
-        obs_fill = (35, 35, 130) if hit_this else (65, 76, 104)
-        obs_edge = (80, 120, 255) if hit_this else (145, 162, 195)
+        obs_fill = bgr(brand.DANGER_SURFACE if hit_this else brand.ELEVATED)
+        obs_edge = bgr(brand.DANGER if hit_this else brand.CONTROL_LINE)
         cv2.rectangle(canvas, p1, p2, obs_fill, -1)
         cv2.rectangle(canvas, p1, p2, obs_edge, 4 if hit_this else 2)
         cv2.putText(
@@ -170,7 +180,7 @@ def render_simulator_canvas(
     perp_y = fwd_x
 
     # Safety envelope halo
-    body_col = (0, 0, 220) if snap.emergency_stop else ((45, 195, 105) if snap.simulated_armed else (120, 130, 145))
+    body_col = bgr(brand.DANGER if emergency else (brand.LIME if snap.simulated_armed else brand.MUTED))
     cv2.circle(canvas, (cx, cy), rad_px + 3, body_col, 2, cv2.LINE_AA)
 
     # Rectangular chassis polygon oriented with heading
@@ -226,7 +236,7 @@ def render_simulator_canvas(
     # Directional vector + active motion indicator badge beside robot
     arrow_len_m = 0.62 if snap.active_command == WheelchairCommand.FORWARD else (-0.52 if snap.active_command == WheelchairCommand.BACKWARD else 0.48)
     hx, hy = to_px(snap.x_m + arrow_len_m * fwd_x, snap.y_m + arrow_len_m * fwd_y)
-    arrow_col = (80, 255, 130) if snap.active_command != WheelchairCommand.STOP else (0, 220, 255)
+    arrow_col = bgr(brand.LIME if snap.active_command != WheelchairCommand.STOP else brand.MUTED)
     cv2.arrowedLine(canvas, (cx, cy), (hx, hy), arrow_col, 3, cv2.LINE_AA, tipLength=0.35)
     if snap.active_command in (WheelchairCommand.LEFT, WheelchairCommand.RIGHT):
         rot_sgn = -1 if snap.active_command == WheelchairCommand.LEFT else 1
@@ -234,7 +244,7 @@ def render_simulator_canvas(
     # Compact command badge hovering near chassis
     cmd_badge = (
         "E-STOP LATCHED"
-        if snap.emergency_stop
+        if emergency
         else (f"CMD: {snap.active_command.value}" if snap.active_command != WheelchairCommand.STOP else "CMD: STOP")
     )
     cv2.putText(
@@ -243,73 +253,64 @@ def render_simulator_canvas(
         (max(ox + 8, cx - 54), max(oy + 22, cy - rad_px - 10)),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.50,
-        (70, 90, 255) if snap.emergency_stop else ((90, 255, 145) if snap.active_command != WheelchairCommand.STOP else (190, 210, 230)),
+        (70, 90, 255) if emergency else ((90, 255, 145) if snap.active_command != WheelchairCommand.STOP else (190, 210, 230)),
         2,
         cv2.LINE_AA,
     )
-    # Top-right arena Speed & Heading Compass Gauge
-    gx, gy, gr = ox + aw - 72, oy + 62, 42
-    if aw > 320 and ah > 220:
-        cv2.circle(canvas, (gx, gy), gr, (18, 24, 34), -1)
-        cv2.circle(canvas, (gx, gy), gr, (105, 150, 195), 2, cv2.LINE_AA)
-        hx_c = gx + int(round((gr - 8) * math.cos(snap.theta_rad)))
-        hy_c = gy + int(round((gr - 8) * math.sin(snap.theta_rad)))
-        cv2.arrowedLine(canvas, (gx, gy), (hx_c, hy_c), (0, 240, 255), 2, cv2.LINE_AA, tipLength=0.32)
-        deg_c = int(round(math.degrees(snap.theta_rad) % 360.0))
-        cv2.putText(canvas, f"HDG {deg_c}deg", (gx - 38, gy + gr + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (195, 225, 245), 1, cv2.LINE_AA)
-
-    eff_blocker = blocker_label or format_mobility_blocker_reason(state_label, reason_txt)
-    if snap.active_command == WheelchairCommand.STOP and eff_blocker != "READY":
-        cv2.rectangle(canvas, (ox + aw // 2 - 175, oy + 8), (ox + aw // 2 + 175, oy + 36), (18, 22, 55), -1)
-        cv2.rectangle(canvas, (ox + aw // 2 - 175, oy + 8), (ox + aw // 2 + 175, oy + 36), (0, 165, 255), 2)
-        cv2.putText(canvas, f"BLOCKED: {eff_blocker}"[:38], (ox + aw // 2 - 160, oy + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (80, 220, 255), 2, cv2.LINE_AA)
-
-    # Clear prediction vs accepted command & rejection status panel inside bottom-left arena corner
-    card_w = min(540, aw - 260)
-    if card_w >= 260:
-        cx1, cy1 = ox + 10, oy + ah - 122
-        cx2, cy2 = cx1 + card_w, oy + ah - 10
-        cv2.rectangle(canvas, (cx1, cy1), (cx2, cy2), (14, 18, 26), -1)
-        acc_active = snap.active_command != WheelchairCommand.STOP
-        cv2.rectangle(canvas, (cx1, cy1), (cx2, cy2), (50, 220, 120) if acc_active else (95, 135, 175), 2)
-        raw_disp = f"{hand_raw_label} ({hand_confidence:.2f})" if (hand_raw_label and hand_confidence is not None) else gesture_txt
-        h_disp = (
-            f"{handedness_txt} ({handedness_confidence:.2f})"
-            if handedness_confidence is not None and handedness_txt != "UNKNOWN"
-            else handedness_txt
-        )
-        cv2.putText(canvas, f"Raw Pred: {raw_disp} | Hand: {h_disp}"[:58], (cx1 + 10, cy1 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (220, 238, 255), 1, cv2.LINE_AA)
-        cv2.putText(canvas, f"Accepted Sim Cmd: {snap.active_command.value} (Proposed: {proposed_intent.value})"[:58], (cx1 + 10, cy1 + 49), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (90, 255, 150) if acc_active else (255, 215, 120), 2 if acc_active else 1, cv2.LINE_AA)
-        blk_disp = "ACCEPTED" if acc_active else eff_blocker
-        cv2.putText(canvas, f"Blocker: {blk_disp} | {reason_txt}"[:60], (cx1 + 10, cy1 + 74), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (140, 220, 255) if acc_active else (120, 185, 255), 1, cv2.LINE_AA)
-        cv2.putText(canvas, f"Dist: {snap.distance_traveled_m:.2f}m | v={snap.linear_speed_mps:.2f}m/s | w={snap.angular_speed_rps:.2f}r/s"[:60], (cx1 + 10, cy1 + 98), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (200, 220, 235), 1, cv2.LINE_AA)
-
-    # Optional camera + skeleton PIP in bottom-right of arena
-    if camera_preview is not None and camera_preview.size > 0:
-        pip_w, pip_h = 236, 177
-        pip = cv2.resize(camera_preview, (pip_w, pip_h))
-        px1 = ox + aw - pip_w - 10
-        py1 = oy + ah - pip_h - 10
-        canvas[py1 : py1 + pip_h, px1 : px1 + pip_w] = pip
-        pip_col = (0, 140, 255) if (snap.mode == "AI_HAND_ONLY" and gesture_txt in ("NO_HAND", "UNKNOWN")) else (0, 225, 255)
-        cv2.rectangle(canvas, (px1, py1), (px1 + pip_w, py1 + pip_h), pip_col, 2)
+    # Keep command decisions and camera evidence beside the arena.
+    blocker = blocker_label or format_mobility_blocker_reason(state_label, reason_txt)
+    if rail_w:
+        rx = width - pad_x - rail_w
+        ry = pad_top
+        cv2.rectangle(canvas, (rx, ry), (width - pad_x, height - pad_bot), bgr(brand.SURFACE), -1)
+        cv2.line(canvas, (rx, ry), (width - pad_x, ry), bgr(brand.PURPLE_LIGHT), 2)
+        gesture = f"{hand_raw_label} ({hand_confidence:.0%})" if hand_raw_label and hand_confidence is not None else gesture_txt
+        lines = [
+            ("Simulator state", brand.MUTED),
+            (state_label, brand.DANGER if emergency else (brand.SUCCESS if snap.simulated_armed else brand.TEXT)),
+            (f"Accepted {snap.active_command.value} / Intent {proposed_intent.value}", brand.TEXT),
+            (f"Gate: {blocker}", brand.WARNING if blocker != "READY" else brand.MUTED),
+            (f"Hand: {gesture}  /  {handedness_txt}", brand.MUTED),
+            (f"{snap.linear_speed_mps:.2f} m/s / Travel {snap.distance_traveled_m:.2f} m", brand.MUTED),
+        ]
+        if handedness_confidence is not None and handedness_txt != "UNKNOWN":
+            lines.append((f"Handedness confidence: {handedness_confidence:.0%}", brand.MUTED))
+        if reason_txt and reason_txt != "ready":
+            lines.append((f"Reason: {reason_txt}", brand.MUTED))
+        lines.extend((line, brand.MUTED) for line in tracking_notes)
+        for index, (line, color) in enumerate(lines):
+            cv2.putText(canvas, fit_canvas_text(line, rail_w - 22, font_scale=0.46),
+                        (rx + 11, ry + 20 + index * 19), cv2.FONT_HERSHEY_SIMPLEX, 0.46,
+                        bgr(color), 1, cv2.LINE_AA)
+        if camera_preview is not None and camera_preview.size:
+            py = ry + len(lines) * 19 + 12
+            available_h = height - pad_bot - py - 10
+            pip_h = min((rail_w - 22) * 3 // 4, available_h)
+            if pip_h > 20:
+                pip_w = pip_h * 4 // 3
+                camera = cv2.resize(camera_preview, (pip_w, pip_h))
+                canvas[py:py + pip_h, rx + 11:rx + 11 + pip_w] = camera
 
     deg = math.degrees(snap.theta_rad) % 360.0
     col_txt = f"COLLISION GUARD ({snap.collision_reason})" if snap.collision_prevented else "CLEAR"
     faults = [k for k, v in (("SNS", snap.sensor_failure), ("COM", snap.comms_loss), ("CAM", snap.camera_loss)) if v]
     fault_txt = f"FAULT:{','.join(faults)}" if faults else "FAULTS:NONE"
     header = [
-        (f"SIMULATOR V4 | Mode: {snap.mode} | Course: {snap.obstacle_preset.upper()} | State: {state_label} | Armed: {snap.simulated_armed} | {fault_txt}", (240, 240, 240)),
-        (f"Pose: x={snap.x_m:.2f}m y={snap.y_m:.2f}m hdg={deg:.1f}deg | Dist={snap.distance_traveled_m:.2f}m | v={snap.linear_speed_mps:.2f}m/s w={snap.angular_speed_rps:.2f}r/s | {col_txt}", (210, 235, 220)),
-        (f"Hand={gesture_txt} ({handedness_txt}) | Gaze={gaze_txt} | SimCmd={snap.active_command.value} | PhysicalMotor=STOP (DISABLED)", (0, 255, 255)),
+        (f"ARGUS Drive / SIMULATED | Physical motor: STOP | State: {state_label}", (240, 240, 240)),
+        (f"Course {snap.obstacle_preset.upper()} | {snap.mode} | {fault_txt} | {col_txt} | x={snap.x_m:.2f}m y={snap.y_m:.2f}m hdg={deg:.1f}deg", (210, 235, 220)),
+        (f"Accepted: {snap.active_command.value} | Proposed: {proposed_intent.value} | Gate: {blocker} | Gaze: {gaze_txt}", (0, 255, 255)),
     ]
-    footer = [
-        ("Keys: [M/Tab] KB/AI | [W/A/S/D] Drive | [Space] STOP | [K] Sim Arm | [E] E-STOP | [O] Course | [F] Fault | [R] Reset | [Q/ESC] Exit", (215, 215, 215)),
-    ]
-    badge_col = (0, 0, 200) if snap.emergency_stop else ((35, 145, 70) if snap.simulated_armed else (60, 110, 175))
-    draw_hud_panels(canvas, header_lines=header, footer_lines=footer, badge_text=state_label, badge_color=badge_col)
-    if snap.emergency_stop or "EMERGENCY_STOP" in str(state_label).upper():
-        render_emergency_stop_banner(canvas, y_top=min(oy + 4, 88))
+    controls = key_legend or "[K] Arm [E] E-STOP [R] Reset [Space] Stop [WASD] [M] Input [O] Course [F] Fault [Q] Exit"
+    badge_col = bgr(brand.DANGER_SURFACE if emergency else (
+        brand.SUCCESS_SURFACE if snap.simulated_armed else brand.SELECTED
+    ))
+    draw_hud_panels(
+        canvas, header_lines=header, footer_lines=[(controls, bgr(brand.MUTED))],
+        badge_text="E-STOP" if emergency else ("ARMED" if snap.simulated_armed else "DISARMED"),
+        badge_color=badge_col, header_top=navigation_inset,
+    )
+    if emergency:
+        render_emergency_stop_banner(canvas, y_top=max(navigation_inset + 88, 88))
     return canvas
 
 
@@ -334,7 +335,7 @@ def run_simulator(
     if not args.no_camera:
         if camera is None:
             camera = OpenCVCamera(
-                camera_index=args.camera_index,
+                camera_index=getattr(args, "camera_index", None), camera_device=getattr(args, "camera_device", None),
                 width=640,
                 height=480,
                 target_fps=30.0,
@@ -352,8 +353,11 @@ def run_simulator(
             and camera.open()
         )
         if not ai_ready and mode == "AI":
-            print("[WARN] Camera/Hand model unavailable; falling back to KEYBOARD mode.", file=sys.stderr)
+            print(f"[WARN] {getattr(camera, 'last_error', None) or 'Hand model unavailable'}; using simulated keyboard mode.", file=sys.stderr)
             mode = "KEYBOARD"
+
+    if ai_ready:
+        print(f"[CAMERA] {camera_label(camera)}")
 
     kb_cmd = WheelchairCommand.STOP
     kb_armed = False
@@ -524,7 +528,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint", "--hand-checkpoint", dest="checkpoint", type=Path, default=default_ckpt)
     parser.add_argument("--hand-model", type=Path, default=DEFAULT_HAND_MODEL_PATH)
     parser.add_argument("--motion-v4", action="store_true", help="Enable optional Motion V4 hybrid safety gate")
-    parser.add_argument("--camera-index", type=int, default=0)
+    add_camera_arguments(parser)
     parser.add_argument("--fourcc", type=str, default=None)
     parser.add_argument("--buffer-size", type=int, default=None)
     parser.add_argument("--preset", choices=("room", "corridor", "slalom"), default="room")

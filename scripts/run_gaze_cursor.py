@@ -12,6 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.camera.devices import add_camera_arguments
 from src.camera import (
     CameraSource,
     OpenCVCamera,
@@ -27,6 +28,7 @@ from src.eye import (
     MediaPipeFaceLandmarker,
     TimestampBlinkDetector,
 )
+from src.gaze.v4_release import V4_BACKENDS
 from src.gaze import (
     DEFAULT_GAZE_CALIBRATION_PATH,
     SUPPORTED_GAZE_BACKENDS,
@@ -63,7 +65,8 @@ def run_gaze_cursor_ui(
 
     if camera is None:
         camera = OpenCVCamera(
-            camera_index=args.camera_index,
+            camera_index=getattr(args, "camera_index", None),
+            camera_device=getattr(args, "camera_device", None),
             width=640,
             height=480,
             target_fps=30.0,
@@ -332,10 +335,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ARGUS gaze cursor & communication UI")
     parser.add_argument("--calib-points", type=int, choices=(9, 16), default=9)
     parser.add_argument("--dwell-seconds", type=float, default=1.5)
-    parser.add_argument("--gaze-backend", choices=SUPPORTED_GAZE_BACKENDS, default="geometric")
+    parser.add_argument("--gaze-backend", choices=tuple(name for name in SUPPORTED_GAZE_BACKENDS if name not in V4_BACKENDS), default="geometric", help="Legacy flow; use Eye Lab or Assist for experimental V4")
     parser.add_argument("--gazenet-checkpoint", type=Path, default=None)
     parser.add_argument("--face-model", type=Path, default=DEFAULT_FACE_MODEL_PATH)
-    parser.add_argument("--camera-index", type=int, default=0)
+    add_camera_arguments(parser)
     parser.add_argument("--fourcc", type=str, default=None)
     parser.add_argument("--buffer-size", type=int, default=None)
     parser.add_argument("--headless", action="store_true")

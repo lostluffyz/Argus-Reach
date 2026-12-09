@@ -17,7 +17,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from scripts.run_multimodal import resolve_dry_run_motor_packet
 from scripts.run_simulator import render_simulator_canvas
+from src.camera.devices import add_camera_arguments, camera_label
 from src.camera import CameraFrame, CameraSource, CameraStatus, OpenCVCamera, create_resizable_window, is_exit_key
+from src.runtime import LatestFrameSlot
 from src.control import WheelchairCommand
 from src.hand import DEFAULT_HAND_MODEL_PATH, HandGestureLabel, HandLandmarkerConfig, HandPrediction, MediaPipeHandLandmarker
 from src.hand.classifier import HandClassifierConfig, HandGestureClassifier
@@ -46,7 +48,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_V2_SELECTED_CHECKPOINT_PATH)
     parser.add_argument("--hand-model", type=Path, default=DEFAULT_HAND_MODEL_PATH)
     parser.add_argument("--motion-v4", action="store_true", help="Enable experimental Motion V4 hybrid safety gate (default keeps Hand V2)")
-    parser.add_argument("--camera-index", type=int, default=0)
+    add_camera_arguments(parser)
+    parser.add_argument("--prefer-external-camera", action="store_true", help="Prefer external Logitech C930e without silent fallback")
     parser.add_argument("--fourcc", default="MJPG")
     parser.add_argument("--buffer-size", type=int, default=1)
     parser.add_argument("--guided", action="store_true", help="Run 70-trial (10/class) operator-guided validation session")
@@ -123,8 +126,13 @@ def run_live_hand_simulator(
 
     if is_ai_mode:
         if cam is None:
+            cam_idx = getattr(args, "camera_index", None)
+            cam_dev = getattr(args, "camera_device", None)
+            pref_hint = "C930e" if (getattr(args, "prefer_external_camera", False) and cam_idx is None and not cam_dev) else None
             cam = OpenCVCamera(
-                camera_index=args.camera_index,
+                camera_index=cam_idx,
+                camera_device=cam_dev,
+                preferred_name_hint=pref_hint,
                 width=640,
                 height=480,
                 target_fps=30.0,
@@ -142,7 +150,10 @@ def run_live_hand_simulator(
             model_ok = hlm_ok and clf.initialize()
         cam_ok = cam.open()
         if not (model_ok and cam_ok):
-            print(f"[ERROR] Genuine AI mode failed to initialize: cam_ok={cam_ok}, model_ok={model_ok}", file=sys.stderr)
+            if not cam_ok:
+                print(f"[CAMERA] {getattr(cam, 'last_error', None) or 'Capture source failed to open'}", file=sys.stderr)
+            if not model_ok:
+                print("[HAND MODEL] Verify the Hand Landmarker and Hand V2 checkpoint files.", file=sys.stderr)
             cam.release()
             hlm.close()
             driver.close()
@@ -156,6 +167,13 @@ def run_live_hand_simulator(
     kb_cmd = WheelchairCommand.STOP
     kb_armed = False
     kb_estop = False
+    if cam_ok:
+        print(f"[CAMERA] {camera_label(cam)}")
+
+    use_slot = is_ai_mode and cam_ok and camera is None and cam is not None
+    slot: Optional[LatestFrameSlot] = LatestFrameSlot(cam) if use_slot else None
+    if slot is not None:
+        slot.start()
     fps_win: Deque[float] = deque(maxlen=30)
     prev_t = time.monotonic()
     frame_idx = 0
@@ -193,7 +211,10 @@ def run_live_hand_simulator(
             infer_ms = 0.0
 
             if is_ai_mode and cam is not None and hlm is not None and clf is not None:
-                frame = cam.read()
+                frame = slot.take_latest() if slot is not None else cam.read()
+                if frame is None:
+                    time.sleep(0.005)
+                    continue
                 if not frame.is_valid:
                     sm.trigger_fault("camera_read_failed", now_s=now_s)
                     sim.step(WheelchairCommand.STOP, dt, simulated_armed=False, emergency_stop=False, mode="AI_CAMERA_LOST")
@@ -201,8 +222,9 @@ def run_live_hand_simulator(
 
                 hres = hlm.process_frame(frame)
                 if motion_v4 is not None:
+                    t_mv0 = time.perf_counter()
                     mv4 = motion_v4.step(hres, image_width=frame.width, image_height=frame.height, now_s=now_s, armed=True)
-                    infer_ms = hres.inference_latency_ms
+                    infer_ms = hres.inference_latency_ms + (time.perf_counter() - t_mv0) * 1000.0
                     hand_detected = hres.hand_detected
                     hand_landmarks = hres.landmarks if hres.hand_detected else None
                     raw_lbl = mv4.v2_label
@@ -326,16 +348,17 @@ def run_live_hand_simulator(
                     hand_confidence=conf_val,
                     handedness_txt=handed_lbl,
                     handedness_confidence=handed_conf,
+                    tracking_notes=(
+                        f"Camera {'OK' if cam_ok else 'OFF'} / Hand {'YES' if hand_detected else 'NO'}",
+                        f"Top predictions: {top3_str}",
+                        f"{fps_val:.1f} FPS / {infer_ms:.1f} ms",
+                    ),
+                    key_legend=(
+                        "[K] Arm sim  [E] E-STOP  [R] Reset to disarmed  [Q] Exit"
+                        + ("  [WASD] Simulate  [Space] STOP" if not is_ai_mode else "")
+                    ),
                 )
-                # Explicit continuous Task 1 telemetry strip
-                diag_line = (
-                    f"Cam={'OK' if cam_ok else 'OFF'} | HandDet={hand_detected} | Top3=[{top3_str}] "
-                    f"| Arm={sm.state == SystemState.ARMED} | FPS={fps_val:.1f} ({infer_ms:.1f}ms) | Motor=STOP"
-                )
-                cv2.rectangle(canvas, (10, disp_h - 86), (disp_w - 10, disp_h - 54), (18, 28, 42), -1)
-                cv2.putText(canvas, diag_line[:135], (18, disp_h - 64), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (190, 235, 255), 1, cv2.LINE_AA)
-
-                if guided_active and guided_cls_idx < len(ALL_SEVEN_CLASSES):
+                if guided_active and "EMERGENCY_STOP" not in state_lbl and guided_cls_idx < len(ALL_SEVEN_CLASSES):
                     gmsg = (
                         f"GUIDED TEST: Show '{ALL_SEVEN_CLASSES[guided_cls_idx].upper()}' "
                         f"Trial {guided_trial_num}/{args.trials_per_class} -> Press [ENTER] to capture trial"
@@ -385,6 +408,8 @@ def run_live_hand_simulator(
                     elif key == ord(" "):
                         kb_cmd = WheelchairCommand.STOP
     finally:
+        if slot is not None:
+            slot.stop()
         if cam is not None:
             cam.release()
         if hlm is not None:

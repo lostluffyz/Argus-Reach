@@ -14,7 +14,7 @@ All automated unit tests, injectable-camera frame-loop integration tests, 1,000-
 - **Physical Motor Invariant:** `DryRunMotorDriver` + `hardware_enabled=False` → **0 `STOP` violations across 1,000 stress frames and all test suites**.
 
 ## 3. Measured P12 Benchmark Results (Laptop CPU, `threads=2`)
-From [P12_PERFORMANCE_BENCHMARK.json](file:///home/dipesh/Documents/Dipesh/NRL_Project/reports/P12_PERFORMANCE_BENCHMARK.json) and [P12_MODEL_INTEGRATION_REPORT.json](file:///home/dipesh/Documents/Dipesh/NRL_Project/reports/P12_MODEL_INTEGRATION_REPORT.json):
+From [P12_PERFORMANCE_BENCHMARK.json](https://github.com/lostluffyz/Argus-Reach/blob/main/reports/P12_PERFORMANCE_BENCHMARK.json) and [P12_MODEL_INTEGRATION_REPORT.json](https://github.com/lostluffyz/Argus-Reach/blob/main/reports/P12_MODEL_INTEGRATION_REPORT.json):
 
 - **1,000-Frame Bounded Fault/Stress Test (`60` injected faults: frame drops, stale timestamps, `NaN` confidence):**
   - Unhandled exceptions: `0` | Physical `STOP` violations: `0`

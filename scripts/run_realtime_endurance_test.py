@@ -7,7 +7,6 @@ from collections import deque
 import json
 import os
 from pathlib import Path
-import resource
 import sys
 import tempfile
 import threading
@@ -20,6 +19,8 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from src import _resource_compat as resource
 
 from src.camera.base import CameraFrame, CameraStatus
 from src.control.commands import WheelchairCommand

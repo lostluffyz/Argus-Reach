@@ -3,7 +3,7 @@
 from collections import deque
 from dataclasses import dataclass, field
 import math
-from typing import Deque, List, Optional, Tuple
+from typing import Any, Deque, List, Optional, Tuple
 
 from src.control.commands import WheelchairCommand
 

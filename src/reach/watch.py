@@ -15,6 +15,10 @@ from urllib.request import Request, urlopen
 import cv2
 import numpy as np
 
+from src.camera.display import fit_canvas_text
+from src.ui import brand
+from src.ui.brand import bgr
+
 from src.reach.events import (
     ARGUS_WATCH,
     ModuleHealthRegistry,
@@ -429,6 +433,7 @@ class UnavailablePoseBackend(WatchMonitorBackend):
                 camera_available=False,
                 tracking_available=False,
                 backend_name=self.backend_name,
+                source_type=WatchSourceType.USB_WEBCAM.value,
                 detail=reason or "No video feed available",
             )
         if h_code == "CAMERA_BLOCKED":
@@ -439,6 +444,7 @@ class UnavailablePoseBackend(WatchMonitorBackend):
                 camera_obstructed=True,
                 tracking_available=False,
                 backend_name=self.backend_name,
+                source_type=WatchSourceType.USB_WEBCAM.value,
                 detail=reason,
             )
         return WatchObservation(
@@ -447,6 +453,7 @@ class UnavailablePoseBackend(WatchMonitorBackend):
             camera_available=True,
             tracking_available=False,
             backend_name=self.backend_name,
+            source_type=WatchSourceType.USB_WEBCAM.value,
             detail="Pose monitoring model not loaded (research plan in docs/P17_SAFETY_MONITORING_RESEARCH_PLAN.md)",
         )
 
@@ -650,14 +657,14 @@ def render_watch_diagnostic_frame(
     height: int = 520,
 ) -> np.ndarray:
     """Render opt-in local diagnostic Watch visualization (never streamed to caregiver phone)."""
-    canvas = np.full((height, width, 3), (14, 18, 26), dtype=np.uint8)
+    canvas = np.full((height, width, 3), bgr(brand.GRAPHITE), dtype=np.uint8)
     if frame_bgr is not None and isinstance(frame_bgr, np.ndarray) and frame_bgr.size > 0:
         pv = cv2.resize(frame_bgr, (width // 2, height - 110), interpolation=cv2.INTER_LINEAR)
         canvas[54 : 54 + pv.shape[0], 16 : 16 + pv.shape[1]] = pv
-        cv2.rectangle(canvas, (16, 54), (16 + pv.shape[1], 54 + pv.shape[0]), (0, 210, 255), 2)
+        cv2.rectangle(canvas, (16, 54), (16 + pv.shape[1], 54 + pv.shape[0]), bgr(brand.CONTROL_LINE), 1)
     else:
-        cv2.rectangle(canvas, (16, 54), (16 + width // 2, height - 56), (25, 28, 36), -1)
-        cv2.putText(canvas, "NO WATCH VIDEO FEED", (70, height // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (110, 140, 255), 2)
+        cv2.rectangle(canvas, (16, 54), (16 + width // 2, height - 56), bgr(brand.SURFACE), -1)
+        cv2.putText(canvas, "NO WATCH VIDEO FEED", (32, height // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.72, bgr(brand.WARNING), 2)
 
     origin = obs.origin_label if obs else "SIMULATED"
     cue = obs.cue.value if obs else "UNAVAILABLE"
@@ -666,8 +673,10 @@ def render_watch_diagnostic_frame(
     model_v = obs.model_version if obs else "none"
     lock_txt = "LOCKED (UNSAFE)" if supervisor_snapshot.get("mobility_locked") else "UNLOCKED (DISARMED)"
 
-    cv2.rectangle(canvas, (0, 0), (width, 42), (24, 34, 52), -1)
-    cv2.putText(canvas, f"ARGUS WATCH (EXPERIMENTAL | {origin}) - NOT FOR MEDICAL DIAGNOSIS", (16, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 235, 255), 2)
+    cv2.rectangle(canvas, (0, 0), (width, 48), bgr(brand.BLACK), -1)
+    title = f"ARGUS Watch / {origin} / EXPERIMENTAL"
+    cv2.putText(canvas, fit_canvas_text(title, width - 32, font_scale=0.62), (16, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.62, bgr(brand.TEXT), 1, cv2.LINE_AA)
 
     rx = width // 2 + 32
     lines = [
@@ -681,8 +690,15 @@ def render_watch_diagnostic_frame(
         f"Mobility Lock: {lock_txt}",
         f"Model: {model_v[:28]}",
     ]
+    step = min(38, max(20, (height - 118) // len(lines)))
     for i, line in enumerate(lines):
-        cv2.putText(canvas, line, (rx, 88 + i * 38), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (230, 240, 250), 1, cv2.LINE_AA)
+        shown = fit_canvas_text(line, width - rx - 16, font_scale=0.51)
+        y = 78 + i * step
+        cv2.putText(canvas, shown, (rx, y), cv2.FONT_HERSHEY_SIMPLEX, 0.51,
+                    bgr(brand.WARNING if i == 7 else brand.TEXT), 1, cv2.LINE_AA)
+    footer = "Monitoring cues only   |   Verify in person   |   Physical motor: STOP"
+    cv2.putText(canvas, fit_canvas_text(footer, width - 32, font_scale=0.45), (16, height - 18),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, bgr(brand.MUTED), 1, cv2.LINE_AA)
     return canvas
 
 

@@ -1,6 +1,6 @@
 # P21.1 Live Usability & Integration Bug Fix Report
 
-**Workspace:** `/home/dipesh/Documents/Dipesh/NRL_Project`  
+**Workspace:** `.`  
 **Regression Baseline After Final Code Edit:** **`211 / 211` tests passed (`118.228s`)**, `compileall` clean, `bash -n` clean, physical motor output **`STOP`**.
 
 ---

@@ -9,11 +9,11 @@
     "Washroom",
     "Help"
   ],
-  "patient_to_caregiver_delivery_ms": 0.176,
-  "caregiver_ack_roundtrip_ms": 8.438,
+  "patient_to_caregiver_delivery_ms": 0.231,
+  "caregiver_ack_roundtrip_ms": 13.067,
   "acknowledged_status": "ACKNOWLEDGED",
   "false_movement_activations": 0,
   "physical_motor_command": "STOP",
-  "ram_start_mb": 920.54,
-  "ram_end_mb": 920.54
+  "ram_start_mb": 1131.91,
+  "ram_end_mb": 1131.91
 }

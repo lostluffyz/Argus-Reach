@@ -3,7 +3,8 @@
   "target_os": "Raspberry Pi OS 64-bit (Bookworm Debian 12, Python 3.11) or Trixie (Python 3.13)",
   "deployment_mode": "multimodal_split",
   "camera": {
-    "device_index": 0,
+    "device_index": null,
+    "device_path": null,
     "width": 640,
     "height": 480,
     "target_fps": 30,

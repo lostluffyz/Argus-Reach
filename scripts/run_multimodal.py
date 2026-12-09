@@ -11,6 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.camera.devices import add_camera_arguments, camera_label
 from src.camera import (
     CameraSource,
     OpenCVCamera,
@@ -86,7 +87,7 @@ def run_multimodal_diagnostics(
 
     if camera is None:
         camera = OpenCVCamera(
-            camera_index=args.camera_index,
+            camera_index=getattr(args, "camera_index", None), camera_device=getattr(args, "camera_device", None),
             width=args.width,
             height=args.height,
             target_fps=args.fps,
@@ -137,6 +138,9 @@ def run_multimodal_diagnostics(
         cls_ready = classifier.initialize()
 
         if not camera.open():
+            detail = getattr(camera, "last_error", None)
+            if detail:
+                print(f"[CAMERA] {detail}", file=sys.stderr)
             state_machine.trigger_fault("camera_open_failed", now_s=time.monotonic())
             driver.send_command(state_machine.controller.last_packet)
             print(f"[ERROR] Camera failed to open: {camera.last_error}", file=sys.stderr)
@@ -151,6 +155,7 @@ def run_multimodal_diagnostics(
         scale_y = disp_h / float(args.height)
 
         frame_idx = 0
+        print(f"[CAMERA] {camera_label(camera)}")
         while max_frames is None or frame_idx < max_frames:
             frame_idx += 1
             frame = camera.read()
@@ -329,7 +334,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hand-model", type=Path, default=DEFAULT_HAND_MODEL_PATH)
     parser.add_argument("--face-model", type=Path, default=DEFAULT_FACE_MODEL_PATH)
     parser.add_argument("--gaze-calibration", type=Path, default=DEFAULT_GAZE_CALIBRATION_PATH)
-    parser.add_argument("--camera-index", type=int, default=0)
+    add_camera_arguments(parser)
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
     parser.add_argument("--fps", type=float, default=30.0)

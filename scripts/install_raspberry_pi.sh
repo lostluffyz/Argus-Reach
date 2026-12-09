@@ -156,7 +156,7 @@ if [[ ! -x "${VENV_DIR}/bin/python" ]]; then
 fi
 
 echo "[4/5] Verifying imports, models, configs, and headless STOP safety..."
-"${VENV_DIR}/bin/python" -c "import numpy, cv2, mediapipe, onnxruntime, torch; print('Imports OK:', np.__version__, cv2.__version__, onnxruntime.__version__, torch.__version__)"
+"${VENV_DIR}/bin/python" -c "import numpy, cv2, mediapipe, onnxruntime, torch; print('Imports OK:', numpy.__version__, cv2.__version__, onnxruntime.__version__, torch.__version__)"
 "${VENV_DIR}/bin/python" "${REPO_ROOT}/scripts/setup_models.py" --check || true
 "${VENV_DIR}/bin/python" "${REPO_ROOT}/main.py"
 

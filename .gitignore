@@ -4,6 +4,7 @@
 
 # --- Virtual Environments & Python Caches ---
 .venv/
+.venv-win/
 .venv_pi/
 venv/
 __pycache__/
@@ -82,3 +83,25 @@ Thumbs.db
 *.swo
 .vscode/
 .idea/
+
+# Private model imports, external tensor data, and transfer archives.
+/imports/
+*.onnx.data
+*.onnx_data
+*.safetensors
+*.pt
+*.pth
+*.onnx
+*.task
+*.tflite
+*.npz
+*.tar.gz
+*.tgz
+*.tar
+*.7z
+*.rar
+*.zip
+!/exports/ARGUS_GazeNet_V4_Colab.zip
+
+# Archived local Care demo sessions
+**/demo_sessions/

@@ -8,16 +8,21 @@ import json
 import os
 from pathlib import Path
 import platform
-import resource
 import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
+from dataclasses import asdict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src import _resource_compat as resource
+
+from src.camera.devices import add_camera_arguments, camera_label, enumerate_cameras
+from src.camera.opencv_camera import OpenCVCamera
+from src.control import WheelchairCommand
 from src.gaze import GazeCalibrationProfile, assess_calibration_quality
 from src.iot import discover_local_lan_ip
 from src.iot.dashboard import CaregiverDashboardServer
@@ -68,7 +73,7 @@ def _probe_v4l2_formats(video_devices: List[str]) -> Dict[str, Any]:
     return out
 
 
-def _probe_hardware_env(*, probe_camera: bool = False) -> Dict[str, Any]:
+def _probe_hardware_env(*, probe_camera: bool = False, camera_index: Optional[int] = None, camera_device: Optional[str] = None) -> Dict[str, Any]:
     """Probe CPU temp, memory, disk, display, network, Pi throttling & ESP32 ports safely."""
     temp_c: Optional[float] = None
     tz = Path("/sys/class/thermal/thermal_zone0/temp")
@@ -143,23 +148,23 @@ def _probe_hardware_env(*, probe_camera: bool = False) -> Dict[str, Any]:
     video_devices = sorted(str(p) for p in Path("/dev").glob("video*")) if Path("/dev").exists() else []
     cam_probe: Dict[str, Any] = {"probed": False}
     if probe_camera:
+        capture = OpenCVCamera(camera_index=camera_index, camera_device=camera_device, fourcc="MJPG")
         try:
-            import cv2
-
-            cap = cv2.VideoCapture(0)
-            opened = bool(cap.isOpened())
-            ok_read, frm = cap.read() if opened else (False, None)
+            opened = capture.open()
+            frame = capture.read() if opened else None
             cam_probe = {
-                "probed": True,
-                "opened": opened,
-                "frame_ok": bool(ok_read and frm is not None),
-                "shape": list(frm.shape) if (ok_read and frm is not None) else None,
+                "probed": True, "opened": opened,
+                "frame_ok": bool(frame and frame.is_valid),
+                "shape": list(frame.data.shape) if frame and frame.is_valid else None,
+                "description": camera_label(capture),
+                "error": capture.last_error,
             }
-            cap.release()
-        except Exception as exc:
-            cam_probe = {"probed": True, "opened": False, "error": str(exc)}
-
-    lan_ip = discover_local_lan_ip()
+        finally:
+            capture.release()
+    try:
+        lan_ip = discover_local_lan_ip()
+    except OSError:
+        lan_ip = None
     return {
         "cpu_temperature_c": temp_c,
         "memory_mb": mem_mb,
@@ -198,7 +203,7 @@ def _check_dashboard_and_simulator_readiness() -> Dict[str, Any]:
     sim_err: Optional[str] = None
     try:
         sim = DifferentialDriveSimulator()
-        snap = sim.step(0.0, 0.0, 0.05)
+        snap = sim.step(WheelchairCommand.STOP, 0.05, simulated_armed=False, emergency_stop=False)
         sim_ready = snap is not None
     except Exception as exc:
         sim_err = str(exc)
@@ -212,7 +217,7 @@ def _check_dashboard_and_simulator_readiness() -> Dict[str, Any]:
     }
 
 
-def run_diagnostics(config_path: Path, *, probe_camera: bool = False) -> dict:
+def run_diagnostics(config_path: Path, *, probe_camera: bool = False, camera_index: Optional[int] = None, camera_device: Optional[str] = None) -> dict:
     arch = platform.machine()
     py_ver = platform.python_version()
     py_minor = sys.version_info[:2]
@@ -306,7 +311,10 @@ def run_diagnostics(config_path: Path, *, probe_camera: bool = False) -> dict:
         },
         "subsystem_readiness": _check_dashboard_and_simulator_readiness(),
         "video_devices_detected": video_devices,
-        "hardware_probes": _probe_hardware_env(probe_camera=probe_camera),
+        "camera_devices": [asdict(camera) for camera in enumerate_cameras()],
+        "hardware_probes": _probe_hardware_env(
+            probe_camera=probe_camera, camera_index=camera_index, camera_device=camera_device,
+        ),
         "peak_process_rss_mb": round(rss_kb / 1024.0, 2),
     }
 
@@ -314,10 +322,11 @@ def run_diagnostics(config_path: Path, *, probe_camera: bool = False) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description="NRL_ARGUS Raspberry Pi compatibility diagnostic")
     parser.add_argument("--config", type=Path, default=DEFAULT_PI_CONFIG_PATH)
-    parser.add_argument("--probe-camera", action="store_true", help="Non-destructively test opening camera index 0")
+    parser.add_argument("--probe-camera", action="store_true", help="Open and read a frame from the selected camera")
+    add_camera_arguments(parser)
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
-    rep = run_diagnostics(args.config, probe_camera=bool(args.probe_camera))
+    rep = run_diagnostics(args.config, probe_camera=bool(args.probe_camera), camera_index=args.camera_index, camera_device=args.camera_device)
     txt = json.dumps(rep, indent=2) + "\n"
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

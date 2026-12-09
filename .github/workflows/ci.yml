@@ -43,13 +43,13 @@ jobs:
           import json, sys
 
           repo = Path(".")
-          forbidden_dirs = [".venv", ".venv_pi", "data", "backup", "models/gaze/registry", "models/gaze/backups"]
+          forbidden_dirs = [".venv", ".venv_pi", "data", "backup", "imports", "models/gaze/registry", "models/gaze/backups"]
           for d in forbidden_dirs:
               assert not (repo / d).exists(), f"Forbidden local dir present in public repo: {d}"
 
           # No binary model weights, SQLite DBs, or private user paths in source
           bad_exts = {".pt", ".pth", ".onnx", ".task", ".npz", ".db", ".sqlite", ".pem", ".key"}
-          found_bin = [str(p) for p in repo.rglob("*") if p.is_file() and p.suffix.lower() in bad_exts and ".git" not in p.parts]
+          found_bin = [str(p) for p in repo.rglob("*") if p.is_file() and (p.suffix.lower() in bad_exts or p.name.endswith((".onnx.data", ".onnx_data", ".safetensors"))) and ".git" not in p.parts]
           assert not found_bin, f"Forbidden binary/sensitive files found: {found_bin}"
 
           for folder in ("src", "scripts", "configs"):

@@ -15,7 +15,9 @@ from urllib.request import Request, urlopen
 import cv2
 import numpy as np
 
-from src.camera.display import DisplayViewportTransform, draw_hud_panels
+from src.camera.display import DisplayViewportTransform, fit_canvas_text as _fit_text_to_width
+from src.ui import brand
+from src.ui.brand import bgr
 from src.iot.protocol import PATIENT_COMMUNICATION_OPTIONS, LocalIoTStateStore
 from src.iot.ui_assets import (
     composite_bgra,
@@ -28,7 +30,29 @@ from src.reach.speech import SpeechQueueService
 logger = logging.getLogger(__name__)
 
 SUPPORTED_UI_LAYOUTS: Tuple[str, ...] = ("focus4", "horizontal2", "diagnostic", "legacy")
-EXPERIMENTAL_UI_LAYOUTS: Tuple[str, ...] = ("paginated9", "grid9")
+REACH_LAYOUTS = ("reach3", "reach_horizontal")
+EXPERIMENTAL_UI_LAYOUTS: Tuple[str, ...] = ("paginated9", "grid9", *REACH_LAYOUTS)
+CONFIRMATION_LAYOUTS = ("focus4", "horizontal2", "paginated9", "grid9", *REACH_LAYOUTS)
+REACH_PAGES = (
+    (("Food", "Food"), ("Water", "Water"), ("Washroom", "Toilet"), ("Next", "__REACH_NEXT__")),
+    (("Medicine", "Medicine"), ("Pain", "Pain"), ("Help", "Help"), ("Next", "__REACH_NEXT__")),
+    (("Yes", "Yes"), ("No", "No"), ("Family", "Family"), ("Home", "__REACH_HOME__")),
+)
+REACH_PAGE_TITLES = ("Essential Needs", "Health and Assistance", "Communication")
+REACH_HORIZONTAL_ITEMS = (
+    *REACH_PAGES[0][:3], *REACH_PAGES[1][:3], *REACH_PAGES[2][:2],
+    ("Controls", "__REACH_CONTROLS__"), REACH_PAGES[2][2],
+)
+REACH_CONTROLS = (
+    ("Reset Eyes", "__REACH_RESET__"), ("Pause Selection", "__REACH_PAUSE__"),
+    ("Help", "Help"), ("Back", "__REACH_BACK__"),
+)
+REACH_2D_BOUNDS = ((.02, .24, .49, .58), (.51, .24, .98, .58),
+                   (.02, .61, .49, .95), (.51, .61, .98, .95))
+REACH_HORIZONTAL_BOUNDS = ((.02, .24, .47, .94), (.53, .24, .98, .94))
+REACH_PANEL_ENTRY_BOUNDS = (.72, .095, .98, .205)
+REACH_RESUME_BOUNDS = REACH_2D_BOUNDS[0]
+REACH_RESUME_H_BOUNDS = REACH_HORIZONTAL_BOUNDS[0]
 SUPPORTED_UI_THEMES: Tuple[str, ...] = ("dark", "light", "high_contrast")
 DWELL_PRESETS_S: Tuple[float, ...] = (1.0, 1.5, 2.5)
 
@@ -148,6 +172,9 @@ PATIENT_LABEL_DEVANAGARI: Dict[str, str] = {
     "No": "नहीं",
     "Family": "परिवार",
     "Cancel": "रद्द करें",
+    "Next": "आगे", "Home": "पहला पृष्ठ", "Controls": "विकल्प",
+    "Reset Eyes": "नज़र रीसेट", "Pause Selection": "चयन रोकें",
+    "Resume Selection": "चयन शुरू करें", "Back": "वापस",
 }
 
 FOCUS4_BILINGUAL_SUB: Dict[str, str] = {
@@ -669,12 +696,14 @@ class PatientCommunicationController:
         font_scale: float = 1.0,
         ui_page: str = "quick_grid",
         layout_mode: str = "legacy",
-        auto_scan_pages: bool = True,
+        auto_scan_pages: Optional[bool] = None,
         horizontal_scan_interval_s: float = 4.5,
         show_pip: bool = False,
         custom_phrases: Optional[List[str]] = None,
         favorites: Optional[List[str]] = None,
         auth_token: Optional[str] = None,
+        page_cooldown_s: float = 0.35,
+        reduced_motion: bool = False,
     ) -> None:
         self.simple_mode: bool = bool(simple_mode)
         self.language: str = language if language in PATIENT_LABEL_I18N else "en"
@@ -685,7 +714,21 @@ class PatientCommunicationController:
         lmode = str(layout_mode).strip().lower()
         self.layout_mode: str = lmode if lmode in SUPPORTED_UI_LAYOUTS + EXPERIMENTAL_UI_LAYOUTS else "legacy"
         self.horizontal_page_index: int = 0
-        self.auto_scan_pages: bool = bool(auto_scan_pages)
+        self.reach_page = 0
+        self.reach_item = 0
+        self.reach_controls_open = False
+        self.reach_control_item = 0
+        self.selection_paused = False
+        self.reach_controls_approved = False
+        self.reach_resume_approved = False
+        self.reach_help_approved = False
+        self.reach_page_cooldown_s = min(2.0, max(0.15, float(page_cooldown_s)))
+        self.reduced_motion = reduced_motion
+        self.tracking_reset_seq = 0
+        self._reach_release_target: Optional[PatientButton] = None
+        self._reach_departure_s = 0.0
+        self._reach_fixation_xy: Optional[Tuple[float, float]] = None
+        self.auto_scan_pages = (self.layout_mode not in REACH_LAYOUTS if auto_scan_pages is None else auto_scan_pages)
         self.horizontal_scan_interval_s: float = max(1.5, float(horizontal_scan_interval_s))
         self.show_pip: bool = bool(show_pip)
         self._scan_elapsed_s: float = 0.0
@@ -717,6 +760,7 @@ class PatientCommunicationController:
         self.active_nav_section: str = "Ask"
         self.latest_reply_message: Optional[str] = None
         self._last_reply_id: Optional[str] = None
+        self._care_session_id = iot_store.session_id if iot_store is not None else None
 
         self.hovered_label: Optional[str] = None
         self.candidate_label: Optional[str] = None
@@ -729,15 +773,117 @@ class PatientCommunicationController:
         self.active_request_timestamp: str = ""
         self.caregiver_feedback: str = "Ready. Dwell on an option for 1.5s, then confirm."
         self.connection_status: str = "LOCAL_ONLY" if iot_store is None and dashboard_url is None else "DISCONNECTED"
-        self.allow_gaze_selection: bool = True
-        self.gaze_blocked_reason: Optional[str] = None
+        self.allow_gaze_selection: bool = self.layout_mode not in REACH_LAYOUTS
+        self.gaze_blocked_reason: Optional[str] = None if self.allow_gaze_selection else "Calibrate gaze [C]"
         self._offline_request_queue: List[Dict[str, str]] = []
         self._last_ack_announced_id: Optional[str] = None
         self._last_rest_resume_seq: int = 0
         self._remote_safety_locked: bool = False
         self._last_poll_s: float = 0.0
 
+    @property
+    def selection_state(self) -> str:
+        """Deterministic eye-selection state: IDLE -> FOCUSED -> DWELLING -> CONFIRMING -> SENDING -> SENT (or PAUSED)."""
+        if self.selection_paused or self.rest_eyes_mode:
+            return "PAUSED"
+        if self.pending_confirmation is not None:
+            return "CONFIRMING"
+        if self.hovered_label is not None and self.dwell_elapsed_s > 0.0:
+            return "DWELLING"
+        if self.hovered_label is not None or self.candidate_label is not None:
+            return "FOCUSED"
+        if self._offline_request_queue:
+            return "SENDING"
+        if self.active_request_status in ("PENDING", "ACKNOWLEDGED", "RESOLVED"):
+            return "SENT"
+        return "IDLE"
+
+    def _reach_buttons(self) -> Tuple[PatientButton, ...]:
+        horizontal = self.layout_mode == "reach_horizontal"
+        bounds = REACH_HORIZONTAL_BOUNDS if horizontal else REACH_2D_BOUNDS
+        if self.selection_paused:
+            options = (("Resume Selection", "__REACH_RESUME__"),)
+        elif self.pending_confirmation:
+            options = ((f"CONFIRM: {self.pending_confirmation}", "__CONFIRM_PENDING__"),
+                       ("Cancel", "__CANCEL_PENDING__"))
+            if not horizontal:
+                bounds = ((.02, .24, .49, .95), (.51, .24, .98, .95))
+        elif self.reach_controls_open:
+            if horizontal:
+                controls = (REACH_CONTROLS[0], REACH_CONTROLS[1], REACH_CONTROLS[3])
+                action = controls[self.reach_control_item]
+                options = (action, ("Next", "__REACH_CONTROL_NEXT__")) if action[0] != "Back" else (action,)
+            else:
+                options = (*REACH_CONTROLS[:2],
+                           REACH_CONTROLS[2] if self.reach_help_approved else ("", ""),
+                           REACH_CONTROLS[3])
+        elif horizontal:
+            action = REACH_HORIZONTAL_ITEMS[self.reach_item]
+            nav = ("Home", "__REACH_HOME__") if self.reach_item == len(REACH_HORIZONTAL_ITEMS) - 1 else ("Next", "__REACH_NEXT__")
+            options = (action, nav)
+        else:
+            options = REACH_PAGES[self.reach_page]
+        buttons = [
+            PatientButton(label=label, index=i, x1=box[0], y1=box[1], x2=box[2], y2=box[3],
+                          request_type=action, is_emergency=label in ("Help", "Pain"),
+                          is_cancel=action == "__CANCEL_PENDING__")
+            for i, ((label, action), box) in enumerate(zip(options, bounds)) if label
+        ]
+        if not horizontal and self.reach_page == 2 and not (self.selection_paused or self.reach_controls_open or self.pending_confirmation):
+            x1, y1, x2, y2 = REACH_PANEL_ENTRY_BOUNDS
+            buttons.append(PatientButton(label="Controls", index=4, x1=x1, y1=y1, x2=x2, y2=y2,
+                                         request_type="__REACH_CONTROLS__"))
+        return tuple(buttons)
+
+    def _reach_transition(self, previous: Optional[PatientButton] = None) -> None:
+        self.pending_confirmation = None
+        self.hovered_label = self.candidate_label = None
+        self.dwell_elapsed_s = self._scan_elapsed_s = 0.0
+        self._reach_fixation_xy = None
+        self._reach_release_target = previous
+        self._reach_departure_s = 0.0
+        self._rearm_cooldown_remaining_s = self.reach_page_cooldown_s
+        self.buttons = self._rebuild_buttons()
+
+    def open_reach_controls(self, previous: Optional[PatientButton] = None) -> None:
+        if self.layout_mode in REACH_LAYOUTS and not self.selection_paused:
+            self.reach_controls_open = True
+            self.reach_control_item = 0
+            self._reach_transition(previous)
+
+    def reset_eyes(self, previous: Optional[PatientButton] = None) -> None:
+        """Reset temporary input state while keeping the active calibration."""
+        self.tracking_reset_seq += 1
+        previous = previous or next((b for b in self.buttons if b.label == self.hovered_label), None)
+        self._reach_transition(previous)
+        self.caregiver_feedback = "Eyes reset. Look away, then refocus."
+
+    def set_selection_paused(self, paused: bool, previous: Optional[PatientButton] = None) -> None:
+        """Pause all ordinary input or resume via the dedicated action."""
+        self.selection_paused = paused
+        self.reach_controls_open = False
+        self.reset_eyes(previous)
+        self.caregiver_feedback = "Selection paused." if paused else "Selection resumed."
+
+    def _reach_navigate(self, action: str, previous: Optional[PatientButton] = None) -> None:
+        if action == "__REACH_HOME__":
+            self.reach_item = self.reach_page = 0
+        elif action == "__REACH_CONTROL_NEXT__":
+            self.reach_control_item = (self.reach_control_item + 1) % 3
+        elif self.layout_mode == "reach_horizontal":
+            self.reach_item = (self.reach_item + 1) % len(REACH_HORIZONTAL_ITEMS)
+            self.reach_page = min(2, self.reach_item // 3)
+        else:
+            self.reach_page = min(2, self.reach_page + 1)
+        self._reach_transition(previous)
+
+    def _reach_request_type(self, label: str) -> Optional[str]:
+        return next((action for page in REACH_PAGES for name, action in page
+                     if name == label and not action.startswith("__")), None)
+
     def _rebuild_buttons(self) -> Tuple[PatientButton, ...]:
+        if self.layout_mode in REACH_LAYOUTS:
+            return self._reach_buttons()
         if getattr(self, "layout_mode", "legacy") == "focus4":
             return build_focus4_buttons(pending_confirmation=getattr(self, "pending_confirmation", None))
         if getattr(self, "layout_mode", "legacy") == "horizontal2":
@@ -763,7 +909,10 @@ class PatientCommunicationController:
     def set_layout_mode(self, mode: str) -> str:
         """Explicitly switch between focus4, horizontal2, diagnostic, and legacy layouts."""
         m = str(mode).strip().lower()
+        previous = self.layout_mode
         self.layout_mode = m if m in SUPPORTED_UI_LAYOUTS + EXPERIMENTAL_UI_LAYOUTS else "legacy"
+        if previous in REACH_LAYOUTS or self.layout_mode in REACH_LAYOUTS:
+            self.set_selection_paused(False)
         self.hovered_label = None
         self.dwell_elapsed_s = 0.0
         self.pending_confirmation = None
@@ -774,7 +923,7 @@ class PatientCommunicationController:
     def cycle_layout_mode(self, *, include_experimental: bool = False) -> str:
         """Cycle accessible layouts cleanly (optionally including paginated9 for full 9 requests)."""
         order: Tuple[str, ...] = (
-            ("focus4", "horizontal2", "paginated9", "diagnostic", "legacy")
+            ("reach3", "reach_horizontal", "focus4", "horizontal2", "paginated9", "diagnostic", "legacy")
             if include_experimental
             else SUPPORTED_UI_LAYOUTS
         )
@@ -783,6 +932,15 @@ class PatientCommunicationController:
 
     def next_horizontal_page(self) -> int:
         """Advance to the next communication page (horizontal2 or paginated9)."""
+        if self.layout_mode in REACH_LAYOUTS:
+            if not self.selection_paused:
+                action = "__REACH_CONTROL_NEXT__" if self.reach_controls_open else (
+                    "__REACH_HOME__" if self.reach_page == 2 and (
+                        self.layout_mode == "reach3" or self.reach_item == len(REACH_HORIZONTAL_ITEMS) - 1
+                    ) else "__REACH_NEXT__"
+                )
+                self._reach_navigate(action)
+            return self.reach_page
         page_count = len(PAGINATED9_PAGES) if self.layout_mode == "paginated9" else len(HORIZONTAL_PAGES)
         self.horizontal_page_index = (self.horizontal_page_index + 1) % page_count
         self._scan_elapsed_s = 0.0
@@ -820,7 +978,7 @@ class PatientCommunicationController:
         self.candidate_label = None
         self.dwell_elapsed_s = 0.0
         self.pending_confirmation = None
-        if self.layout_mode in ("focus4", "horizontal2", "paginated9", "grid9"):
+        if self.layout_mode in CONFIRMATION_LAYOUTS:
             self.buttons = self._rebuild_buttons()
         self.caregiver_feedback = "REST EYES MODE ACTIVE — Gaze paused. Press [Z], Space, or Caregiver Resume."
         return True
@@ -829,6 +987,8 @@ class PatientCommunicationController:
         """Resume from Rest Eyes; strictly ignores gaze triggers."""
         if str(trigger).strip().lower() == "gaze":
             return False
+        if self.selection_paused:
+            self.set_selection_paused(False)
         self.rest_eyes_mode = False
         self.rest_eyes_reason = None
         self.hovered_label = None
@@ -983,7 +1143,7 @@ class PatientCommunicationController:
         self.hovered_label = None
         self._scan_elapsed_s = 0.0
         self._rearm_cooldown_remaining_s = 0.60 if was_pending else 0.0
-        if self.layout_mode in ("focus4", "horizontal2", "paginated9", "grid9"):
+        if self.layout_mode in CONFIRMATION_LAYOUTS:
             self.buttons = self._rebuild_buttons()
         self.caregiver_feedback = "Selection cancelled."
 
@@ -1031,9 +1191,13 @@ class PatientCommunicationController:
             return accepted, reason, rec.to_dict() if rec else None
 
         if self.dashboard_url:
-            payload = json.dumps(
-                {"request_type": request_type, "source": "patient_communication_ui"}
-            ).encode("utf-8")
+            import uuid
+
+            outgoing = {"request_type": request_type, "source": "patient_communication_ui",
+                        "request_id": f"req_{uuid.uuid4().hex}"}
+            if self._care_session_id:
+                outgoing["session_id"] = self._care_session_id
+            payload = json.dumps(outgoing).encode("utf-8")
             hdrs = {"Content-Type": "application/json"}
             if self.auth_token:
                 hdrs["Authorization"] = f"Bearer {self.auth_token}"
@@ -1056,15 +1220,7 @@ class PatientCommunicationController:
             except (URLError, TimeoutError, OSError):
                 self.connection_status = "DISCONNECTED"
                 if not any(q.get("request_type") == request_type for q in self._offline_request_queue):
-                    import uuid
-
-                    self._offline_request_queue.append(
-                        {
-                            "request_id": f"off_{uuid.uuid4().hex[:10]}",
-                            "request_type": request_type,
-                            "source": "patient_communication_ui",
-                        }
-                    )
+                    self._offline_request_queue.append(outgoing)
                 self.caregiver_feedback = (
                     f"OFFLINE QUEUED ({len(self._offline_request_queue)}): '{request_type}' will send on reconnect."
                 )
@@ -1144,6 +1300,32 @@ class PatientCommunicationController:
     def trigger_button(self, label: str) -> None:
         """Handle a completed dwell or explicit keyboard/click trigger on a tile."""
         btn_obj = next((b for b in self.buttons if b.label == label), None)
+        reach = self.layout_mode in REACH_LAYOUTS
+        previous = btn_obj
+        action = btn_obj.request_type if btn_obj is not None else None
+        if reach:
+            if self.selection_paused:
+                if action == "__REACH_RESUME__":
+                    self.set_selection_paused(False, previous)
+                return
+            if action in ("__REACH_NEXT__", "__REACH_HOME__", "__REACH_CONTROL_NEXT__"):
+                self._reach_navigate(action, previous)
+                return
+            if action == "__REACH_CONTROLS__":
+                self.open_reach_controls(previous)
+                return
+            if action == "__REACH_BACK__":
+                self.reach_controls_open = False
+                self._reach_transition(previous)
+                return
+            if action == "__REACH_RESET__":
+                self.reset_eyes(previous)
+                return
+            if action == "__REACH_PAUSE__":
+                self.set_selection_paused(True, previous)
+                return
+            if btn_obj is None and label != self.pending_confirmation:
+                return
         if btn_obj is not None and btn_obj.request_type == "__NEXT_PAGE__":
             pg = self.next_horizontal_page()
             self.caregiver_feedback = f"Page -> {pg + 1}"
@@ -1176,15 +1358,22 @@ class PatientCommunicationController:
             self.pending_confirmation = label
             self.dwell_elapsed_s = 0.0
             self.hovered_label = None
-            if self.layout_mode in ("focus4", "horizontal2", "paginated9", "grid9"):
+            if self.layout_mode in CONFIRMATION_LAYOUTS:
                 self.buttons = self._rebuild_buttons()
-            self.caregiver_feedback = f"Confirm '{label}'? Dwell again on {label} (or Enter) to send, or Cancel."
+            if reach:
+                self.candidate_label = None
+                self._reach_release_target = previous
+                self._reach_departure_s = 0.0
+                self._rearm_cooldown_remaining_s = self.reach_page_cooldown_s
+            self.caregiver_feedback = f"Confirm '{label}'? Look away briefly, then dwell Left to CONFIRM or Right to Cancel."
             self._speak(f"Confirm {self.display_label(label)}?")
             return
 
         # Confirmed second step -> map display label (e.g. 'Help'/'Food' -> 'Assistance'/'Meal') and transmit
         req_payload_type = (btn_obj.request_type if btn_obj and btn_obj.request_type else label)
-        if self.layout_mode == "focus4":
+        if reach:
+            req_payload_type = self._reach_request_type(label) or req_payload_type
+        elif self.layout_mode == "focus4":
             req_payload_type = dict(FOCUS4_OPTIONS).get(label, req_payload_type)
         elif self.layout_mode == "horizontal2":
             req_payload_type = dict(option for page in HORIZONTAL_PAGES for option in page).get(label, req_payload_type)
@@ -1195,7 +1384,11 @@ class PatientCommunicationController:
         self.hovered_label = None
         self._scan_elapsed_s = 0.0
         self._rearm_cooldown_remaining_s = 0.60
-        if self.layout_mode in ("focus4", "horizontal2", "paginated9", "grid9"):
+        if reach:
+            self.candidate_label = None
+            self._reach_release_target = previous
+            self._reach_departure_s = 0.0
+        if self.layout_mode in CONFIRMATION_LAYOUTS:
             self.buttons = self._rebuild_buttons()
         if accepted and req_obj is not None:
             self.active_request_id = str(req_obj["request_id"])
@@ -1244,12 +1437,19 @@ class PatientCommunicationController:
             self.candidate_label = None
             self.dwell_elapsed_s = 0.0
             return
+        if tracking_state == "BLINK_HOLD":
+            # Natural blink pauses dwell progression without triggering or wiping progress.
+            return
         if tracking_state == "TRACKING_LOST" or cursor_xy is None:
             self.hovered_label = None
             self.candidate_label = None
             self.dwell_elapsed_s = 0.0
             self.gaze_confidence = 0.0
             self.tracking_available = False
+            if self._reach_release_target is not None:
+                self._reach_departure_s += min(max(0.0, float(dt_s)), 0.1)
+                if self._reach_departure_s >= 0.12:
+                    self._reach_release_target = None
             return
         self.tracking_available = True
         self.gaze_confidence = max(0.0, min(1.0, float(confidence)))
@@ -1258,17 +1458,33 @@ class PatientCommunicationController:
             self.hovered_label = None
             self.candidate_label = None
             self.dwell_elapsed_s = 0.0
+            if self._reach_release_target is not None:
+                self._reach_departure_s += min(max(0.0, float(dt_s)), 0.1)
+                if self._reach_departure_s >= 0.12:
+                    self._reach_release_target = None
             return
 
-        if tracking_state == "BLINK_HOLD":
-            # Natural blink pauses dwell progression without triggering or wiping progress.
-            return
         if (not is_diagnostic_mouse) and float(confidence) < self.min_gaze_confidence:
-            # Block selection accumulation on low-confidence frames without advancing dwell.
             self.candidate_label = None
+            if self.layout_mode in REACH_LAYOUTS:
+                self.hovered_label = None
+                self.dwell_elapsed_s = 0.0
+                self._reach_departure_s = 0.0
             return
 
         step_dt = max(0.0, float(dt_s))
+        reach = self.layout_mode in REACH_LAYOUTS
+        if reach and self._reach_release_target is not None:
+            if self._reach_release_target.contains(*cursor_xy, margin=self.hysteresis_margin_norm):
+                self._reach_departure_s = 0.0
+                return
+            self._reach_departure_s += min(step_dt, 0.1)
+            if self._reach_departure_s < 0.12:
+                return
+            self._reach_release_target = None
+            return
+        if reach:
+            step_dt = min(step_dt, 0.25)
         if self._rearm_cooldown_remaining_s > 0.0:
             self._rearm_cooldown_remaining_s = max(0.0, self._rearm_cooldown_remaining_s - step_dt)
             if self._rearm_cooldown_remaining_s > 0.0:
@@ -1284,6 +1500,13 @@ class PatientCommunicationController:
                 hit = self.hovered_label
 
         # Assisted candidate highlight: nearest tile within extended proximity margin (never forces dwell)
+        if reach and not is_diagnostic_mouse:
+            if (self.selection_paused and not self.reach_resume_approved) or (
+                hit == "Controls" and self.layout_mode == "reach3" and not self.reach_controls_approved
+            ):
+                self.hovered_label = self.candidate_label = None
+                self.dwell_elapsed_s = 0.0
+                return
         self.candidate_label = hit
         if self.candidate_label is None and self.buttons:
             best_d = 1e9
@@ -1302,8 +1525,9 @@ class PatientCommunicationController:
             self.hovered_label = None
             self.dwell_elapsed_s = 0.0
             if (
-                self.layout_mode in ("horizontal2", "paginated9")
+                self.layout_mode in ("horizontal2", "paginated9", "reach_horizontal")
                 and self.auto_scan_pages
+                and not self.selection_paused and not self.reach_controls_open
                 and self.pending_confirmation is None
             ):
                 self._scan_elapsed_s += step_dt
@@ -1314,6 +1538,13 @@ class PatientCommunicationController:
         self._scan_elapsed_s = 0.0
         if hit != self.hovered_label:
             self.hovered_label = hit
+            self._reach_fixation_xy = cursor_xy
+            self.dwell_elapsed_s = 0.0
+            return
+        if reach and not is_diagnostic_mouse and self._reach_fixation_xy is not None and (
+            math.dist(cursor_xy, self._reach_fixation_xy) > 0.12
+        ):
+            self._reach_fixation_xy = cursor_xy
             self.dwell_elapsed_s = 0.0
             return
 
@@ -1333,11 +1564,11 @@ class PatientCommunicationController:
             pre_seq = int(pre_snap.get("communication_mode", {}).get("rest_eyes_resume_seq", 0))
             if pre_seq > self._last_rest_resume_seq:
                 self._last_rest_resume_seq = pre_seq
-                if self.rest_eyes_mode:
+                if self.rest_eyes_mode or self.selection_paused:
                     self.exit_rest_eyes(trigger="non_gaze_caregiver", source="caregiver_dashboard")
             self.iot_store.update_communication_state(
                 layout_mode=self.layout_mode,
-                rest_eyes_mode=self.rest_eyes_mode,
+                rest_eyes_mode=self.rest_eyes_mode or self.selection_paused,
                 language=self.language,
                 dwell_seconds=self.dwell_seconds,
             )
@@ -1360,7 +1591,7 @@ class PatientCommunicationController:
             r_seq = int(comm_snap.get("rest_eyes_resume_seq", 0))
             if r_seq > self._last_rest_resume_seq:
                 self._last_rest_resume_seq = r_seq
-                if self.rest_eyes_mode:
+                if self.rest_eyes_mode or self.selection_paused:
                     self.exit_rest_eyes(trigger="non_gaze_caregiver", source="caregiver_dashboard")
 
         sup_snap = snap.get("safety_supervisor", {})
@@ -1368,7 +1599,18 @@ class PatientCommunicationController:
             self._remote_safety_locked = bool(sup_snap.get("mobility_locked", False))
 
         self.connection_status = str(snap["connection"]["status"])
-        if self.dashboard_url and self._offline_request_queue:
+        observed_session = snap.get("session", {}).get("id")
+        if self._care_session_id and observed_session and observed_session != self._care_session_id:
+            self._offline_request_queue.clear()
+            self.latest_reply_message = None
+            self._last_reply_id = (snap.get("latest_caregiver_reply") or {}).get("reply_id")
+            self._last_rest_resume_seq = 0
+            self.active_request_id = self.active_request_type = None
+            self.active_request_status = "NONE"
+        if observed_session:
+            self._care_session_id = observed_session
+        if (self.dashboard_url and self._offline_request_queue
+                and not (self.selection_paused or self.rest_eyes_mode)):
             flushed: List[Dict[str, str]] = []
             hdrs = {"Content-Type": "application/json"}
             if self.auth_token:
@@ -1392,6 +1634,12 @@ class PatientCommunicationController:
                                 f"SYNCED OFFLINE '{self.active_request_type}' ({self.active_request_id})."
                             )
                         flushed.append(queued)
+                except HTTPError as err:
+                    with err:
+                        if err.code in (400, 409):
+                            flushed.append(queued)
+                            continue
+                    break
                 except Exception:
                     break
             if flushed:
@@ -1456,7 +1704,7 @@ def overlay_pip_preview(
     cv2.putText(canvas, "PiP [I]", (px + 8, py + ph - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (0, 240, 255), 1, cv2.LINE_AA)
 
 
-def _theme_palette(theme: str, *, is_focus: bool) -> Dict[str, Tuple[int, int, int]]:
+def _theme_palette(theme: str) -> Dict[str, Tuple[int, int, int]]:
     t = str(theme).strip().lower()
     if t == "light":
         return {
@@ -1505,53 +1753,233 @@ def _theme_palette(theme: str, *, is_focus: bool) -> Dict[str, Tuple[int, int, i
             "pending_fg": (255, 245, 130),
         }
     return {
-        "bg": (6, 8, 12) if is_focus else (15, 19, 27),
-        "card": (16, 26, 40) if is_focus else (32, 46, 68),
-        "card_hover": (0, 115, 185) if is_focus else (44, 80, 125),
-        "card_cand": (24, 48, 76),
-        "emerg": (12, 18, 148),
-        "emerg_hover": (25, 35, 205),
-        "cancel": (45, 45, 52),
-        "cancel_hover": (85, 85, 98),
-        "pending": (18, 130, 60),
-        "border": (230, 235, 245) if is_focus else (105, 135, 175),
-        "border_hover": (0, 240, 255),
-        "border_cand": (40, 190, 255),
-        "border_emerg": (255, 255, 255) if is_focus else (110, 120, 255),
-        "border_pending": (110, 255, 165),
-        "fg": (255, 255, 255),
-        "sub_fg": (195, 230, 250),
-        "hud_bg": (14, 18, 26),
-        "hud_fg": (215, 225, 235),
-        "ack_fg": (120, 255, 160),
-        "pending_fg": (240, 235, 150),
+        "bg": bgr(brand.GRAPHITE),
+        "card": bgr(brand.SURFACE),
+        "card_hover": bgr(brand.SELECTED),
+        "card_cand": bgr(brand.ELEVATED),
+        "emerg": bgr(brand.DANGER_SURFACE),
+        "emerg_hover": bgr("#602D3B"),
+        "cancel": bgr(brand.ELEVATED),
+        "cancel_hover": bgr(brand.SELECTED),
+        "pending": bgr(brand.SUCCESS_SURFACE),
+        "border": bgr(brand.CONTROL_LINE),
+        "border_hover": bgr(brand.LIME),
+        "border_cand": bgr(brand.PURPLE_LIGHT),
+        "border_emerg": bgr(brand.DANGER),
+        "border_pending": bgr(brand.LIME),
+        "fg": bgr(brand.TEXT),
+        "sub_fg": bgr(brand.MUTED),
+        "hud_bg": bgr(brand.BLACK),
+        "hud_fg": bgr(brand.TEXT),
+        "ack_fg": bgr(brand.SUCCESS),
+        "pending_fg": bgr(brand.WARNING),
     }
 
 
-def _fit_text_to_width(
-    text: str,
-    max_width_px: int,
+_STATIC_UI_CACHE: Dict[Tuple[Any, ...], np.ndarray] = {}
+_STATIC_UI_CACHE_MAX = 6
+
+
+def _rounded_panel(
+    canvas: np.ndarray,
+    bounds: Tuple[int, int, int, int],
+    fill: Tuple[int, int, int],
     *,
-    font_scale: float = 0.48,
+    border: Optional[Tuple[int, int, int]] = None,
+    radius: int = 16,
     thickness: int = 1,
-) -> str:
-    """Truncate text cleanly with ellipsis so OpenCV putText never clips outside panel width."""
-    s = str(text)
-    if max_width_px <= 30 or not s:
-        return s
-    (tw, _), _ = cv2.getTextSize(s, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
-    if tw <= max_width_px:
-        return s
-    lo, hi = 0, len(s)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        cand = s[:mid] + "..."
-        (cw, _), _ = cv2.getTextSize(cand, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
-        if cw <= max_width_px:
-            lo = mid
+) -> None:
+    """Draw a smooth, clipped rounded panel using OpenCV primitives."""
+    x1, y1, x2, y2 = bounds
+    h, w = canvas.shape[:2]
+    x1, x2 = max(0, min(w - 1, x1)), max(0, min(w - 1, x2))
+    y1, y2 = max(0, min(h - 1, y1)), max(0, min(h - 1, y2))
+    if x2 <= x1 or y2 <= y1:
+        return
+    r = max(0, min(radius, (x2 - x1) // 2, (y2 - y1) // 2))
+    if r < 2:
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), fill, -1, cv2.LINE_AA)
+        if border is not None:
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), border, thickness, cv2.LINE_AA)
+        return
+    points = []
+    for cx, cy, start in ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0),
+                          (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180)):
+        for step in range(7):
+            angle = math.radians(start + step * 15)
+            points.append((round(cx + r * math.cos(angle)), round(cy + r * math.sin(angle))))
+    polygon = np.asarray(points, dtype=np.int32)
+    cv2.fillPoly(canvas, [polygon], fill, lineType=cv2.LINE_AA)
+    if border is not None:
+        cv2.polylines(canvas, [polygon], True, border, max(1, thickness), cv2.LINE_AA)
+
+
+def _draw_patient_button(
+    canvas: np.ndarray,
+    btn: PatientButton,
+    ctrl: PatientCommunicationController,
+    xform: DisplayViewportTransform,
+    pal: Dict[str, Tuple[int, int, int]],
+    *,
+    width: int,
+    is_focus: bool,
+    is_hover: bool,
+    is_cand: bool,
+    is_pending: bool,
+    dwell_frac: float,
+) -> None:
+    x1, y1, x2, y2 = xform.norm_rect_to_canvas_px(btn.x1, btn.y1, btn.x2, btn.y2)
+    bw_px = max(20, x2 - x1)
+    bh_px = max(20, y2 - y1)
+
+    if is_pending:
+        bg, border = pal["pending"], pal["border_pending"]
+    elif btn.is_emergency:
+        bg = pal["emerg_hover"] if is_hover else pal["emerg"]
+        border = pal["border_hover"] if is_hover else (pal["border_cand"] if is_cand else pal["border_emerg"])
+    elif btn.is_cancel:
+        bg = pal["cancel_hover"] if is_hover else pal["cancel"]
+        border = pal["border_hover"] if is_hover else (pal["border_cand"] if is_cand else pal["border"])
+    else:
+        bg = pal["card_hover"] if is_hover else (pal["card_cand"] if is_cand else pal["card"])
+        border = pal["border_hover"] if is_hover else (pal["border_cand"] if is_cand else pal["border"])
+
+    reach_card = ctrl.layout_mode in REACH_LAYOUTS
+    if reach_card:
+        radius = min(22, bw_px // 10, bh_px // 8)
+        shadow = bgr("#09090D")
+        _rounded_panel(canvas, (x1 + 2, y1 + 4, x2 + 2, y2 + 4), shadow, radius=radius)
+        _rounded_panel(
+            canvas, (x1, y1, x2, y2), bg, border=border,
+            radius=radius, thickness=4 if (is_hover or is_pending) else (3 if is_cand else 2),
+        )
+        accent = (
+            bgr(brand.LIME) if is_hover or is_pending else
+            bgr(brand.PURPLE_LIGHT) if is_cand else
+            bgr("#F1B84B") if btn.label in ("Food", "Medicine") else
+            bgr("#55C8F2") if btn.label == "Water" else
+            bgr("#77A9FF") if btn.label in ("Washroom", "Toilet") else
+            bgr("#BA91FF") if btn.label in ("Next", "Next Page", "Home") else
+            bgr("#79D9B0") if btn.label in ("Yes", "Family") else
+            border
+        )
+        if accent is not None:
+            bar_x = x1 + max(7, radius // 2)
+            cv2.line(canvas, (bar_x, y1 + radius), (bar_x, y2 - radius), accent, 5, cv2.LINE_AA)
+            cv2.circle(canvas, (bar_x, y1 + radius), 2, accent, -1, cv2.LINE_AA)
+            cv2.circle(canvas, (bar_x, y2 - radius), 2, accent, -1, cv2.LINE_AA)
+    else:
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), bg, -1)
+        cv2.rectangle(
+            canvas, (x1, y1), (x2, y2), border,
+            4 if (is_hover or is_pending) else (3 if is_cand else 2),
+        )
+
+    asset_key = resolve_asset_key(btn.label, request_type=btn.request_type) if ctrl.ui_page != "keyboard" else None
+    icon_drawn = False
+    if asset_key is not None and bh_px >= 90 and bw_px >= 100:
+        if reach_card and bh_px < 130:
+            icon_sz = max(34, min(int(bw_px * 0.20), int(bh_px * 0.42), 56))
         else:
-            hi = mid - 1
-    return (s[:lo] + "...") if lo > 0 else ""
+            icon_sz = max(40, min(int(bw_px * 0.28), int(bh_px * (0.42 if is_focus else 0.38)), 176))
+        icon_bgra = load_cached_pictogram_bgra(asset_key, icon_sz)
+        if icon_bgra is not None:
+            if reach_card and bh_px < 130:
+                ix = x1 + 18
+                iy = y1 + (bh_px - icon_sz) // 2
+            else:
+                ix = x1 + (bw_px - icon_sz) // 2
+                iy = y1 + max(16, int(bh_px * (0.11 if is_focus else 0.10)))
+            composite_bgra(canvas, icon_bgra, (ix, iy))
+            icon_drawn = True
+
+    shown_text = ctrl.display_label(btn.label)
+    disp_label = f"CONFIRM: {shown_text}" if (ctrl.pending_confirmation == btn.label) else shown_text
+    compact_reach_card = reach_card and bh_px < 130
+    if compact_reach_card:
+        base_scale = max(0.38, min(0.56, width / 1600.0))
+    elif is_focus:
+        base_scale = max(0.85, min(1.85, (width / 820.0) * (0.95 if ctrl.layout_mode == "horizontal2" else 0.88)))
+    else:
+        base_scale = max(0.58, min(1.02, width / 1350.0)) * (0.85 if ctrl.ui_page == "keyboard" else 1.0)
+    font_scale = max(0.55, min(2.0, base_scale * ctrl.font_scale))
+    compact = bh_px < (130 if reach_card else 90)
+    if compact:
+        font_scale = min(font_scale, .7)
+    text_weight = 3 if is_focus and not compact else 2
+    disp_label = _fit_text_to_width(disp_label, bw_px - 20, font_scale=font_scale, thickness=text_weight)
+    (tw, th), _ = cv2.getTextSize(disp_label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, text_weight)
+    if compact_reach_card and icon_drawn:
+        text_left = x1 + 18 + icon_sz + 18
+        text_width = max(20, x2 - text_left - 10)
+        tx = text_left + max(4, (text_width - tw) // 2)
+        ty = y1 + int(bh_px * 0.52) + th // 2
+    else:
+        tx = x1 + max(8, (bw_px - tw) // 2)
+        ty = (
+            y1 + int(bh_px * (0.69 if is_focus else 0.67)) + th // 2
+            if icon_drawn
+            else y1 + (bh_px + th) // 2 - (16 if is_focus and not compact else 0)
+        )
+    cv2.putText(canvas, disp_label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, font_scale, pal["fg"], text_weight, cv2.LINE_AA)
+
+    dev_key = ctrl.pending_confirmation if (btn.request_type == "__CONFIRM_PENDING__" and ctrl.pending_confirmation) else btn.label
+    dev_txt = PATIENT_LABEL_DEVANAGARI.get(dev_key, "")
+    sub_lbl = FOCUS4_BILINGUAL_SUB.get(btn.label, "")
+    if not sub_lbl and btn.request_type == "__CONFIRM_PENDING__" and ctrl.pending_confirmation:
+        sub_lbl = f"Send {ctrl.pending_confirmation} / Bhejein"
+    if (is_focus or icon_drawn) and (not compact or reach_card):
+        dev_strip = render_cached_hindi_strip(dev_txt, max(20, int(round(28 * font_scale))), pal["sub_fg"]) if dev_txt else None
+        if dev_strip is not None:
+            if compact_reach_card and icon_drawn:
+                sx = text_left + max(4, (text_width - dev_strip.shape[1]) // 2)
+                sy = min(y2 - dev_strip.shape[0] - 8, ty + 5)
+            else:
+                sx = x1 + max(8, (bw_px - dev_strip.shape[1]) // 2)
+                sy = min(y2 - dev_strip.shape[0] - 24, ty + 10)
+            composite_bgra(canvas, dev_strip, (sx, sy))
+        elif sub_lbl:
+            sub_scale = max(0.30, font_scale * 0.60) if compact_reach_card else max(0.52, font_scale * 0.48)
+            (sw, sh), _ = cv2.getTextSize(sub_lbl, cv2.FONT_HERSHEY_SIMPLEX, sub_scale, 1)
+            if compact_reach_card and icon_drawn:
+                sub_x = text_left + max(4, (text_width - sw) // 2)
+                sub_y = min(y2 - 8, ty + sh + 9)
+            else:
+                sub_x = x1 + max(8, (bw_px - sw) // 2)
+                sub_y = min(y2 - 26, ty + sh + 18)
+            cv2.putText(canvas, sub_lbl, (sub_x, sub_y), cv2.FONT_HERSHEY_SIMPLEX, sub_scale, pal["sub_fg"], 1 if compact_reach_card else 2, cv2.LINE_AA)
+
+    if btn.index < 9 and ctrl.ui_page != "keyboard" and not compact:
+        if reach_card:
+            badge = (x1 + 16, y1 + 13, x1 + 56, y1 + 43)
+            _rounded_panel(canvas, badge, bgr("#292632"), radius=12)
+            cv2.putText(canvas, f"[{btn.index + 1}]", (x1 + 22, y1 + 35), cv2.FONT_HERSHEY_SIMPLEX, 0.43, pal["sub_fg"], 1, cv2.LINE_AA)
+        else:
+            cv2.putText(canvas, f"[{btn.index + 1}]", (x1 + 14, y1 + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.58 if is_focus else 0.52, pal["sub_fg"], 1, cv2.LINE_AA)
+
+    if is_cand:
+        if reach_card:
+            tag = "READY"
+            tw = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.38, 1)[0][0]
+            bx = x2 - tw - 34
+            _rounded_panel(canvas, (bx, y1 + 14, x2 - 14, y1 + 40), bgr("#30263D"), radius=10)
+            cv2.circle(canvas, (bx + 11, y1 + 27), 3, pal["border_cand"], -1, cv2.LINE_AA)
+            cv2.putText(canvas, tag, (bx + 20, y1 + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.38, pal["border_cand"], 1, cv2.LINE_AA)
+        else:
+            cv2.putText(canvas, "CANDIDATE", (max(x1 + 10, x2 - 110), y1 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.44, pal["border_cand"], 1, cv2.LINE_AA)
+    if is_hover and dwell_frac > 0.0:
+        bar_w = int(round((bw_px - (24 if reach_card else 16)) * dwell_frac))
+        if reach_card:
+            _rounded_panel(canvas, (x1 + 12, y2 - 14, x2 - 12, y2 - 7), bgr("#34343D"), radius=4)
+            _rounded_panel(canvas, (x1 + 12, y2 - 14, x1 + 12 + max(5, bar_w), y2 - 7), pal["border_hover"], radius=4)
+        else:
+            cv2.rectangle(canvas, (x1 + 8, y2 - 11), (x2 - 8, y2 - 5), pal["hud_bg"], -1)
+            cv2.rectangle(canvas, (x1 + 8, y2 - 11), (x1 + 8 + max(4, bar_w), y2 - 5), pal["border_hover"], -1)
+        pct_s = f"HOLD {int(round(dwell_frac * 100.0))}%"
+        pct_scale = 0.39 if reach_card else 0.49
+        pct_y = y2 - 20 if reach_card else y2 - 17
+        cv2.putText(canvas, pct_s, (x2 - 98, pct_y), cv2.FONT_HERSHEY_SIMPLEX,
+                    pct_scale, pal["fg"], 1 if reach_card else 2, cv2.LINE_AA)
 
 
 def render_patient_communication_screen(
@@ -1569,12 +1997,13 @@ def render_patient_communication_screen(
     show_pip: Optional[bool] = None,
     top_inset_px: int = 0,
     warning_banner_text: Optional[str] = None,
+    camera_active: bool = False,
 ) -> np.ndarray:
     """Render ARGUS Assist UI V2 communication screen with cached pictograms, themes, raw/assisted cursor, and PiP."""
     xform = viewport_transform or DisplayViewportTransform(width, height, width, height)
-    is_focus = ctrl.layout_mode in ("focus4", "horizontal2")
-    pal = _theme_palette(ctrl.theme, is_focus=is_focus)
-    canvas = np.full((height, width, 3), pal["bg"], dtype=np.uint8)
+    is_reach = ctrl.layout_mode in REACH_LAYOUTS
+    is_focus = ctrl.layout_mode in ("focus4", "horizontal2", *REACH_LAYOUTS)
+    pal = _theme_palette(ctrl.theme)
     dwell_frac = (
         min(1.0, ctrl.dwell_elapsed_s / ctrl.dwell_seconds)
         if ctrl.hovered_label is not None and ctrl.dwell_seconds > 0
@@ -1582,257 +2011,223 @@ def render_patient_communication_screen(
     )
     cand_lbl = getattr(ctrl, "candidate_label", None)
 
-    if ctrl.ui_page == "keyboard" and not is_focus:
-        bx1, by1, bx2, by2 = xform.norm_rect_to_canvas_px(0.035, 0.145, 0.965, 0.212)
-        cv2.rectangle(canvas, (bx1, by1), (bx2, by2), pal["card"], -1)
-        cv2.rectangle(canvas, (bx1, by1), (bx2, by2), pal["border_hover"], 2)
-        buf_txt = ctrl.composed_sentence if ctrl.composed_sentence else "<Dwell keys to compose sentence>"
-        cv2.putText(canvas, f"Message: {buf_txt}_"[:72], (bx1 + 14, by1 + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.72 * ctrl.font_scale, pal["fg"], 2, cv2.LINE_AA)
+    cache_key = (
+        int(width),
+        int(height),
+        ctrl.theme,
+        ctrl.layout_mode,
+        ctrl.ui_page,
+        ctrl.reach_page if is_reach else -1,
+        ctrl.reach_item if is_reach else -1,
+        bool(ctrl.reach_controls_open),
+        ctrl.reach_control_item if is_reach else -1,
+        bool(ctrl.selection_paused),
+        ctrl.pending_confirmation,
+        round(float(ctrl.font_scale), 2),
+        bool(ctrl.simple_mode),
+        bool(ctrl.reach_help_approved),
+        int(top_inset_px),
+        ctrl.composed_sentence if ctrl.ui_page == "keyboard" else "",
+        tuple((b.label, b.request_type, round(b.x1, 3), round(b.y1, 3)) for b in ctrl.buttons),
+        tuple(xform.norm_rect_to_canvas_px(0.0, 0.0, 1.0, 1.0)),
+    )
+    base_canvas = _STATIC_UI_CACHE.get(cache_key)
+    if base_canvas is None:
+        base_canvas = np.full((height, width, 3), pal["bg"], dtype=np.uint8)
+        if ctrl.ui_page == "keyboard" and not is_focus:
+            bx1, by1, bx2, by2 = xform.norm_rect_to_canvas_px(0.035, 0.145, 0.965, 0.212)
+            cv2.rectangle(base_canvas, (bx1, by1), (bx2, by2), pal["card"], -1)
+            cv2.rectangle(base_canvas, (bx1, by1), (bx2, by2), pal["border_hover"], 2)
+            buf_txt = ctrl.composed_sentence if ctrl.composed_sentence else "<Dwell keys to compose sentence>"
+            cv2.putText(base_canvas, f"Message: {buf_txt}_"[:72], (bx1 + 14, by1 + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.72 * ctrl.font_scale, pal["fg"], 2, cv2.LINE_AA)
+        for btn in ctrl.buttons:
+            if (ctrl.pending_confirmation == btn.label) or (btn.request_type == "__CONFIRM_PENDING__"):
+                continue
+            _draw_patient_button(
+                base_canvas, btn, ctrl, xform, pal,
+                width=width, is_focus=is_focus, is_hover=False, is_cand=False, is_pending=False, dwell_frac=0.0,
+            )
+        if len(_STATIC_UI_CACHE) >= _STATIC_UI_CACHE_MAX:
+            _STATIC_UI_CACHE.pop(next(iter(_STATIC_UI_CACHE)))
+        _STATIC_UI_CACHE[cache_key] = base_canvas
+
+    canvas = base_canvas.copy()
+
+    if is_reach:
+        logo = brand.native_lockup(min(168, width // 5))
+        if logo is not None:
+            lh, lw = logo.shape[:2]
+            canvas[8:8 + lh, 12:12 + lw] = logo
+        if ctrl.selection_paused:
+            title = "Selection paused  |  Space to resume"
+        elif ctrl.reach_controls_open:
+            title = "Selection controls"
+        elif ctrl.layout_mode == "reach_horizontal":
+            title = f"Communication  /  {ctrl.reach_item + 1} of {len(REACH_HORIZONTAL_ITEMS)}"
+        else:
+            title = f"{REACH_PAGE_TITLES[ctrl.reach_page]}  /  {ctrl.reach_page + 1} of 3"
+        title_x = max(12, int(width * .23))
+        ts = max(.42, min(.76, width / 1320))
+        compact_header = height < 400
+        title_y = max(42, int(height * (.13 if compact_header else .073)))
+        cv2.putText(canvas, "ARGUS ASSIST  /  EYE CONTROL", (title_x, max(18, int(height * .032))),
+                    cv2.FONT_HERSHEY_SIMPLEX, max(.34, ts * .48), pal["border_cand"], 1, cv2.LINE_AA)
+        cv2.putText(canvas, _fit_text_to_width(title, int(width * .49), font_scale=ts),
+                    (title_x, title_y), cv2.FONT_HERSHEY_SIMPLEX,
+                    ts, pal["fg"], 2, cv2.LINE_AA)
+        if not compact_header:
+            progress_x = title_x
+            progress_y = max(58, int(height * .095))
+            progress_gap = max(5, int(width * .007))
+            progress_w = max(20, int(width * .085))
+            for page_index in range(3):
+                segment_color = pal["border_hover"] if page_index == ctrl.reach_page else bgr("#44434D")
+                _rounded_panel(
+                    canvas,
+                    (progress_x + page_index * (progress_w + progress_gap), progress_y,
+                     progress_x + page_index * (progress_w + progress_gap) + progress_w, progress_y + 5),
+                    segment_color, radius=3,
+                )
+        if not ctrl.reduced_motion and ctrl._rearm_cooldown_remaining_s > 0.0:
+            usable = int(width * .14)
+            progress = 1.0 - min(1.0, ctrl._rearm_cooldown_remaining_s / ctrl.reach_page_cooldown_s)
+            if progress > 0:
+                _rounded_panel(canvas, (12, int(height * .207), 12 + int(usable * progress), int(height * .207) + 5),
+                               pal["border_hover"], radius=3)
+        camera_text = "CAMERA ACTIVE" if camera_active else "CAMERA OFFLINE"
+        camera_w = min(210, max(124, int(width * .205)))
+        camera_x = max(title_x + int(width * .51), width - camera_w - 18)
+        camera_y = max(12 if compact_header else 22, int(height * .035))
+        camera_h = 28 if compact_header else 34
+        camera_color = bgr("#18362D") if camera_active else bgr("#302B21")
+        camera_accent = bgr(brand.SUCCESS) if camera_active else bgr(brand.WARNING)
+        _rounded_panel(canvas, (camera_x, camera_y, min(width - 12, camera_x + camera_w), camera_y + camera_h),
+                       camera_color, radius=16)
+        cv2.circle(canvas, (camera_x + 15, camera_y + camera_h // 2), 4, camera_accent, -1, cv2.LINE_AA)
+        cv2.putText(canvas, camera_text, (camera_x + 27, camera_y + camera_h // 2 + 5),
+                    cv2.FONT_HERSHEY_SIMPLEX, max(.32, min(.43, width / 2800)), camera_accent, 1, cv2.LINE_AA)
+        status_text = warning_banner_text or ctrl.latest_reply_message or (
+            "Eye tracking unavailable" if tracking_state == "TRACKING_LOST" and input_mode != "MOUSE"
+            else "Look away, then refocus" if ctrl._reach_release_target else ctrl.caregiver_feedback
+        )
+        notice_y = int(height * (.175 if compact_header else .145))
+        notice_h = max(16 if compact_header else 26, int(height * .048))
+        is_notice = bool(warning_banner_text) or tracking_state == "TRACKING_LOST"
+        notice_fill = bgr("#382B1A") if is_notice else bgr("#202027")
+        notice_accent = pal["pending_fg"] if is_notice else pal["border_cand"]
+        _rounded_panel(canvas, (14, notice_y, width - 14, notice_y + notice_h), notice_fill,
+                       border=bgr("#4B4140") if is_notice else bgr("#34343C"), radius=12)
+        cv2.circle(canvas, (30, notice_y + notice_h // 2), 4, notice_accent, -1, cv2.LINE_AA)
+        notice_scale = max(.36, min(.52, width / 2100))
+        cv2.putText(canvas, _fit_text_to_width(status_text, width - 58, font_scale=notice_scale),
+                    (44, notice_y + (notice_h + int(notice_scale * 28)) // 2),
+                    cv2.FONT_HERSHEY_SIMPLEX, notice_scale, pal["fg"], 1, cv2.LINE_AA)
 
     for btn in ctrl.buttons:
-        x1, y1, x2, y2 = xform.norm_rect_to_canvas_px(btn.x1, btn.y1, btn.x2, btn.y2)
-        bw_px = max(20, x2 - x1)
-        bh_px = max(20, y2 - y1)
         is_hover = ctrl.hovered_label == btn.label
         is_cand = (not is_hover) and (cand_lbl == btn.label)
         is_pending = (ctrl.pending_confirmation == btn.label) or (btn.request_type == "__CONFIRM_PENDING__")
-
-        if is_pending:
-            bg, border = pal["pending"], pal["border_pending"]
-        elif btn.is_emergency:
-            bg = pal["emerg_hover"] if is_hover else pal["emerg"]
-            border = pal["border_hover"] if is_hover else (pal["border_cand"] if is_cand else pal["border_emerg"])
-        elif btn.is_cancel:
-            bg = pal["cancel_hover"] if is_hover else pal["cancel"]
-            border = pal["border_hover"] if is_hover else (pal["border_cand"] if is_cand else pal["border"])
-        else:
-            bg = pal["card_hover"] if is_hover else (pal["card_cand"] if is_cand else pal["card"])
-            border = pal["border_hover"] if is_hover else (pal["border_cand"] if is_cand else pal["border"])
-
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), bg, -1)
-        cv2.rectangle(
-            canvas,
-            (x1, y1),
-            (x2, y2),
-            border,
-            6 if (is_hover or is_pending) else (5 if is_cand else (4 if is_focus else 2)),
+        if not (is_hover or is_cand or is_pending):
+            continue
+        _draw_patient_button(
+            canvas, btn, ctrl, xform, pal,
+            width=width, is_focus=is_focus, is_hover=is_hover, is_cand=is_cand, is_pending=is_pending, dwell_frac=dwell_frac,
         )
-
-        # Cached local PNG pictogram rendered cleanly in upper-middle region of focus / primary tiles
-        asset_key = resolve_asset_key(btn.label, request_type=btn.request_type) if ctrl.ui_page != "keyboard" else None
-        icon_drawn = False
-        if asset_key is not None and bh_px >= 90 and bw_px >= 100:
-            icon_sz = max(40, min(int(bw_px * 0.28), int(bh_px * (0.42 if is_focus else 0.38)), 176))
-            icon_bgra = load_cached_pictogram_bgra(asset_key, icon_sz)
-            if icon_bgra is not None:
-                ix = x1 + (bw_px - icon_sz) // 2
-                iy = y1 + max(16, int(bh_px * (0.11 if is_focus else 0.10)))
-                composite_bgra(canvas, icon_bgra, (ix, iy))
-                icon_drawn = True
-
-        shown_text = ctrl.display_label(btn.label)
-        disp_label = f"CONFIRM: {shown_text}" if (ctrl.pending_confirmation == btn.label) else shown_text
-        if is_focus:
-            base_scale = max(0.85, min(1.85, (width / 820.0) * (0.95 if ctrl.layout_mode == "horizontal2" else 0.88)))
-        else:
-            base_scale = max(0.58, min(1.02, width / 1350.0)) * (0.85 if ctrl.ui_page == "keyboard" else 1.0)
-        font_scale = max(0.55, min(2.0, base_scale * ctrl.font_scale))
-        (tw, th), _ = cv2.getTextSize(disp_label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 3 if is_focus else 2)
-        tx = x1 + max(8, (bw_px - tw) // 2)
-        ty = (
-            y1 + int(bh_px * (0.69 if is_focus else 0.67)) + th // 2
-            if icon_drawn
-            else y1 + (bh_px + th) // 2 - (16 if is_focus else 0)
-        )
-        cv2.putText(canvas, disp_label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, font_scale, pal["fg"], 3 if is_focus else 2, cv2.LINE_AA)
-
-        # Bilingual Hindi Devanagari (cached strip when TTF available) + ASCII fallback subtitle
-        dev_key = ctrl.pending_confirmation if (btn.request_type == "__CONFIRM_PENDING__" and ctrl.pending_confirmation) else btn.label
-        dev_txt = PATIENT_LABEL_DEVANAGARI.get(dev_key, "")
-        sub_lbl = FOCUS4_BILINGUAL_SUB.get(btn.label, "")
-        if not sub_lbl and btn.request_type == "__CONFIRM_PENDING__" and ctrl.pending_confirmation:
-            sub_lbl = f"Send {ctrl.pending_confirmation} / Bhejein"
-        if is_focus or icon_drawn:
-            dev_strip = render_cached_hindi_strip(dev_txt, max(20, int(round(28 * font_scale))), pal["sub_fg"]) if dev_txt else None
-            if dev_strip is not None:
-                sx = x1 + max(8, (bw_px - dev_strip.shape[1]) // 2)
-                sy = min(y2 - dev_strip.shape[0] - 24, ty + 10)
-                composite_bgra(canvas, dev_strip, (sx, sy))
-            elif sub_lbl:
-                sub_scale = max(0.52, font_scale * 0.48)
-                (sw, sh), _ = cv2.getTextSize(sub_lbl, cv2.FONT_HERSHEY_SIMPLEX, sub_scale, 1)
-                cv2.putText(canvas, sub_lbl, (x1 + max(8, (bw_px - sw) // 2), min(y2 - 26, ty + sh + 18)), cv2.FONT_HERSHEY_SIMPLEX, sub_scale, pal["sub_fg"], 2, cv2.LINE_AA)
-
-        # Shortcut digit hint for primary quick grid
-        if btn.index < 9 and ctrl.ui_page != "keyboard":
-            cv2.putText(canvas, f"[{btn.index + 1}]", (x1 + 14, y1 + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.58 if is_focus else 0.52, pal["sub_fg"], 1, cv2.LINE_AA)
-
-        # Assisted candidate badge + visible dwell progress bar along bottom edge
-        if is_cand:
-            cv2.putText(canvas, "CANDIDATE", (max(x1 + 10, x2 - 110), y1 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.44, pal["border_cand"], 1, cv2.LINE_AA)
-        if is_hover and dwell_frac > 0.0:
-            bar_w = int(round((bw_px - 16) * dwell_frac))
-            cv2.rectangle(canvas, (x1 + 8, y2 - 26), (x2 - 8, y2 - 6), (22, 32, 46), -1)
-            cv2.rectangle(canvas, (x1 + 8, y2 - 26), (x1 + 8 + max(4, bar_w), y2 - 6), (0, 235, 255), -1)
-            pct_s = f"HOLD {int(round(dwell_frac * 100.0))}%"
-            cv2.putText(canvas, pct_s, (x1 + 14, y2 - 32), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 240, 255), 2, cv2.LINE_AA)
 
     # Raw gaze diamond indicator (visually distinct from smoothed cursor)
-    if raw_cursor_xy is not None:
+    if raw_cursor_xy is not None and not is_reach:
         rx, ry = xform.norm_to_canvas_px(raw_cursor_xy[0], raw_cursor_xy[1])
         cv2.drawMarker(canvas, (rx, ry), (0, 155, 255), cv2.MARKER_DIAMOND, 14, 2, cv2.LINE_AA)
 
     if cursor_xy is not None:
         cx, cy = xform.norm_to_canvas_px(cursor_xy[0], cursor_xy[1])
-        c_col = (0, 255, 180) if tracking_state == "ACTIVE" else (0, 175, 255)
+        c_col = pal["border_hover"] if tracking_state == "ACTIVE" else bgr(brand.WARNING)
         cv2.circle(canvas, (cx, cy), 19, c_col, 3, cv2.LINE_AA)
-        cv2.circle(canvas, (cx, cy), 5, (0, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(canvas, (cx, cy), 5, pal["fg"], -1, cv2.LINE_AA)
         if dwell_frac > 0.0:
-            cv2.ellipse(canvas, (cx, cy), (28, 28), -90, 0, int(round(360 * dwell_frac)), (0, 225, 255), 5, cv2.LINE_AA)
+            cv2.ellipse(canvas, (cx, cy), (28, 28), -90, 0, int(round(360 * dwell_frac)), pal["border_hover"], 5, cv2.LINE_AA)
 
     pip_enabled = bool(ctrl.show_pip) if show_pip is None else bool(show_pip)
     if pip_enabled and camera_preview is not None:
         overlay_pip_preview(canvas, camera_preview, corner="bottom_right")
 
-    if getattr(ctrl, "rest_eyes_mode", False):
-        ov = canvas.copy()
-        cv2.rectangle(ov, (0, 0), (width, height), (8, 14, 24), -1)
-        cv2.addWeighted(ov, 0.86, canvas, 0.14, 0.0, canvas)
-        r_title = "REST EYES MODE (GAZE PAUSED)"
-        r_sub = "Gaze paused. Press [Z], Space, or Caregiver Resume."
-        t_scale = max(0.70, min(1.05, width / 960.0))
-        s_scale = max(0.48, min(0.68, width / 1450.0))
-        (tw1, _), _ = cv2.getTextSize(r_title, cv2.FONT_HERSHEY_SIMPLEX, t_scale, 3)
-        (tw2, _), _ = cv2.getTextSize(r_sub, cv2.FONT_HERSHEY_SIMPLEX, s_scale, 2)
-        cv2.putText(
-            canvas,
-            r_title,
-            (max(16, (width - tw1) // 2), max(120, height // 2 - 24)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            t_scale,
-            (130, 235, 255),
-            3,
-            cv2.LINE_AA,
-        )
-        cv2.putText(
-            canvas,
-            r_sub,
-            (max(16, (width - tw2) // 2), max(168, height // 2 + 24)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            s_scale,
-            (225, 235, 245),
-            2,
-            cv2.LINE_AA,
-        )
-
-    # Non-overlapping Band 2 alert strip placed cleanly below top HUD bar and above tiles (y < 0.145)
-    alert_y1 = (top_inset_px + 32) if top_inset_px > 0 else max(34, int(round(height * 0.045)))
-    active_warn_msg: Optional[str] = None
-    active_warn_bg = (20, 48, 155)
-    if warning_banner_text:
-        active_warn_msg = str(warning_banner_text)
-        active_warn_bg = (20, 40, 175)
-    elif (not getattr(ctrl, "rest_eyes_mode", False)) and input_mode != "MOUSE" and tracking_state == "TRACKING_LOST":
-        active_warn_msg = "EYE TRACKING LOST - Center face in camera or press [M] Mouse (Dwell paused)"
-        active_warn_bg = (20, 58, 145)
-    elif ctrl.layout_mode == "grid9" and not getattr(ctrl, "experimental_grid9_calibrated", False):
-        active_warn_msg = "GRID9 LOCKED FOR GAZE: requires >=9pt continuous calibration [C]"
-        active_warn_bg = (30, 35, 160)
-
-    if active_warn_msg and not getattr(ctrl, "rest_eyes_mode", False):
-        w_scale = max(0.42, min(0.54, width / 1950.0))
-        fit_warn = _fit_text_to_width(active_warn_msg, width - 52, font_scale=w_scale, thickness=1)
-        cv2.rectangle(canvas, (14, alert_y1), (width - 14, alert_y1 + 28), active_warn_bg, -1)
-        cv2.rectangle(canvas, (14, alert_y1), (width - 14, alert_y1 + 28), (0, 200, 255), 1)
-        cv2.putText(canvas, fit_warn, (24, alert_y1 + 19), cv2.FONT_HERSHEY_SIMPLEX, w_scale, (255, 245, 200), 1, cv2.LINE_AA)
-
-    ack_col = pal["ack_fg"] if ctrl.active_request_status in ("ACKNOWLEDGED", "RESOLVED") else pal["pending_fg"]
-    conf_pct = int(round(max(0.0, min(1.0, float(getattr(ctrl, "gaze_confidence", 1.0)))) * 100.0))
-    if getattr(ctrl, "latest_reply_message", None) and not getattr(ctrl, "rest_eyes_mode", False):
-        toast_y1 = int(height * 0.892)
-        toast_txt = _fit_text_to_width(f"CAREGIVER REPLY: {ctrl.latest_reply_message}", width - 52, font_scale=0.50, thickness=2)
-        cv2.rectangle(canvas, (16, toast_y1), (width - 16, toast_y1 + 28), (20, 92, 58), -1)
-        cv2.rectangle(canvas, (16, toast_y1), (width - 16, toast_y1 + 28), (110, 245, 165), 2)
-        cv2.putText(canvas, toast_txt, (24, toast_y1 + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (255, 255, 255), 2, cv2.LINE_AA)
-
-    reply_banner = f" | Reply: {ctrl.latest_reply_message}" if getattr(ctrl, "latest_reply_message", None) else ""
-    if ctrl.layout_mode == "focus4":
-        top_txt = _fit_text_to_width(
-            f"FOCUS_4 | {input_mode} | Track: {tracking_state} ({conf_pct}%) | Cal: {ctrl.calibration_quality} | Dwell: {ctrl.dwell_seconds:.1f}s | {ctrl.caregiver_feedback}",
-            width - 24,
-            font_scale=0.45,
-        )
-        bot_txt = _fit_text_to_width(
-            f"Req: {ctrl.active_request_type or 'None'} [{ctrl.active_request_status}] | [L] Layout | [C] Calib | [M] Mouse | [D] Dwell | [Z] Rest | [Q] Exit",
-            width - 24,
-            font_scale=0.44,
-        )
-        cv2.rectangle(canvas, (0, 0), (width, max(28, int(height * 0.04))), pal["hud_bg"], -1)
-        cv2.putText(canvas, top_txt, (12, max(20, int(height * 0.028))), cv2.FONT_HERSHEY_SIMPLEX, 0.45, ack_col, 1, cv2.LINE_AA)
-        y_bot = int(height * 0.955)
-        cv2.rectangle(canvas, (0, y_bot), (width, height), pal["hud_bg"], -1)
-        cv2.putText(canvas, bot_txt, (12, min(height - 8, y_bot + 24)), cv2.FONT_HERSHEY_SIMPLEX, 0.44, pal["hud_fg"], 1, cv2.LINE_AA)
+    if ctrl.rest_eyes_mode:
+        canvas[:] = pal["hud_bg"]
+        for message, offset, scale, color in (
+            ("Rest Eyes", -12, 1.05, pal["fg"]),
+            ("Gaze paused. Press [Z], Space, or Caregiver Resume.", 28, 0.57, pal["hud_fg"]),
+        ):
+            tw = cv2.getTextSize(message, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][0]
+            cv2.putText(canvas, message, ((width - tw) // 2, height // 2 + offset),
+                        cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
         return canvas
+
+    if is_reach:
+        footer = "[4] 4-Target Cal   [C] 16-pt Cal   [H] Horizontal   [O] Controls   [X] Reset   [Z] Pause   [D] Dwell"
+        last_target_y = max((xform.norm_to_canvas_px(b.x2, b.y2)[1] for b in ctrl.buttons), default=height)
+        footer_y = max(last_target_y + 2, height - max(42, int(height * .045)))
+        footer_scale = max(.32, min(.44, width / 2720))
+        if height - footer_y >= 32:
+            _rounded_panel(canvas, (12, footer_y, width - 12, height - 8), bgr("#1B1B21"),
+                           border=bgr("#34343C"), radius=12)
+            footer_text_x, footer_baseline = 24, height - 19
+            footer_width = width - 42
+        else:
+            footer_text_x, footer_baseline = 12, height - 5
+            footer_width = width - 24
+        cv2.putText(canvas, _fit_text_to_width(footer, footer_width, font_scale=footer_scale),
+                    (footer_text_x, footer_baseline), cv2.FONT_HERSHEY_SIMPLEX,
+                    footer_scale, pal["hud_fg"], 1, cv2.LINE_AA)
+        return canvas
+
+    page = ""
+    if ctrl.layout_mode in ("horizontal2", "paginated9"):
+        pages = HORIZONTAL_PAGES if ctrl.layout_mode == "horizontal2" else PAGINATED9_PAGES
+        page = f" | Page {ctrl.horizontal_page_index % len(pages) + 1}/{len(pages)}"
+    scan = ""
     if ctrl.layout_mode == "horizontal2":
-        pg_num = (ctrl.horizontal_page_index % len(HORIZONTAL_PAGES)) + 1
-        scan_s = (
-            f"AUTO-SCAN {max(0.0, ctrl.horizontal_scan_interval_s - ctrl._scan_elapsed_s):.1f}s"
-            if ctrl.auto_scan_pages
-            else "SCAN PAUSED"
-        )
-        line_h = _fit_text_to_width(
-            f"HORIZONTAL_2 Page {pg_num}/{len(HORIZONTAL_PAGES)} | {scan_s} (gaze center gap) | {input_mode} | {conf_pct}% | Dwell: {ctrl.dwell_seconds:.1f}s | {ctrl.caregiver_feedback}",
-            width - 28,
-            font_scale=0.46,
-        )
-        foot_h = _fit_text_to_width("[N] Next | [P] Scan | [D] Dwell | [L] Layout | [C] Calib | [M] Mouse | [Q] Exit", width - 28, font_scale=0.46)
-        if top_inset_px > 0:
-            cv2.rectangle(canvas, (0, top_inset_px), (width, top_inset_px + 30), pal["hud_bg"], -1)
-            cv2.putText(canvas, line_h, (14, top_inset_px + 21), cv2.FONT_HERSHEY_SIMPLEX, 0.46, ack_col, 1, cv2.LINE_AA)
-            draw_hud_panels(canvas, header_lines=[], footer_lines=[(foot_h, pal["hud_fg"])])
-        else:
-            draw_hud_panels(canvas, header_lines=[(line_h, ack_col)], footer_lines=[(foot_h, pal["hud_fg"])], badge_text=f"PG {pg_num}/{len(HORIZONTAL_PAGES)}", badge_color=(25, 110, 165))
-        return canvas
-    if ctrl.layout_mode == "paginated9":
-        pg_num = (ctrl.horizontal_page_index % len(PAGINATED9_PAGES)) + 1
-        l1 = _fit_text_to_width(
-            f"PAGINATED_9 Pg {pg_num}/{len(PAGINATED9_PAGES)} | {input_mode} | Track: {tracking_state} ({conf_pct}%) | Cal: {ctrl.calibration_quality} | Dwell: {ctrl.dwell_seconds:.1f}s | Req: {ctrl.active_request_type or 'None'} [{ctrl.active_request_status}]",
-            width - 28,
-            font_scale=0.45,
-        )
-        foot_p9 = _fit_text_to_width("[N] Next Page | [Z] Rest Eyes | [D] Dwell (1.0/1.5/2.5s) | [L] Layout | [T] Theme | [I] PiP | [C] Calib | [M] Mouse | [Q] Exit", width - 28, font_scale=0.44)
-        if top_inset_px > 0:
-            cv2.rectangle(canvas, (0, top_inset_px), (width, top_inset_px + 30), pal["hud_bg"], -1)
-            cv2.putText(canvas, l1, (14, top_inset_px + 21), cv2.FONT_HERSHEY_SIMPLEX, 0.45, ack_col, 1, cv2.LINE_AA)
-            draw_hud_panels(canvas, header_lines=[], footer_lines=[(foot_p9, pal["hud_fg"])])
-        else:
-            header = [
-                (l1, (235, 245, 255)),
-                (_fit_text_to_width(f"Status: {ctrl.caregiver_feedback}{reply_banner}", width - 160, font_scale=0.48), ack_col),
-            ]
-            draw_hud_panels(canvas, header_lines=header, footer_lines=[(foot_p9, pal["hud_fg"])], badge_text=f"P9:{pg_num}/{len(PAGINATED9_PAGES)}", badge_color=(30, 125, 160))
-        return canvas
+        remaining = max(0.0, ctrl.horizontal_scan_interval_s - ctrl._scan_elapsed_s)
+        scan = f" | Auto-scan {remaining:.1f}s" if ctrl.auto_scan_pages else " | Scan paused"
+    status = f"Assist / {ctrl.layout_mode.upper()}{page} | {input_mode} | {tracking_state} | Dwell {ctrl.dwell_seconds:.1f}s{scan}"
 
-    key_range = "1-4" if ctrl.simple_mode else "1-9"
-    foot_def = _fit_text_to_width(f"Keys: [{key_range}] Select | [Enter] Confirm | [Esc] Cancel | [Z] Rest | [D] Dwell | [L] Layout | [T] Theme | [Q] Exit", width - 28, font_scale=0.45)
-    if top_inset_px > 0:
-        sub_l = _fit_text_to_width(
-            f"ARGUS Assist ({ctrl.layout_mode.upper()}) | {ctrl.language.upper()} | Track: {tracking_state} ({conf_pct}%) | IoT: {ctrl.connection_status} | {ctrl.caregiver_feedback}",
-            width - 28,
-            font_scale=0.45,
-        )
-        cv2.rectangle(canvas, (0, top_inset_px), (width, top_inset_px + 30), pal["hud_bg"], -1)
-        cv2.putText(canvas, sub_l, (14, top_inset_px + 21), cv2.FONT_HERSHEY_SIMPLEX, 0.45, ack_col, 1, cv2.LINE_AA)
-        draw_hud_panels(canvas, header_lines=[], footer_lines=[(foot_def, (215, 215, 215))])
-    else:
-        header = [
-            (_fit_text_to_width(f"ARGUS Assist ({ctrl.layout_mode.upper()} / {ctrl.ui_page.upper()}) | Lang: {ctrl.language.upper()} | Theme: {ctrl.theme} | Input: {input_mode} | Track: {tracking_state} ({conf_pct}%) | Dwell: {ctrl.dwell_seconds:.1f}s", width - 180), (240, 240, 240)),
-            (_fit_text_to_width(f"IoT: {ctrl.connection_status} | Active Req: {ctrl.active_request_type or 'None'} [{ctrl.active_request_status}] | Eye: {eye_state_txt} | Physical Motor: STOP (DISABLED)", width - 180), (160, 235, 255)),
-            (_fit_text_to_width(f"Status: {ctrl.caregiver_feedback}{reply_banner}", width - 40), ack_col),
-        ]
-        badge_txt = f"IOT:{ctrl.connection_status}"
-        badge_col = (35, 145, 70) if ctrl.connection_status == "CONNECTED" else (140, 90, 30)
-        draw_hud_panels(canvas, header_lines=header, footer_lines=[(foot_def, (215, 215, 215))], badge_text=badge_txt, badge_color=badge_col)
+    warning = warning_banner_text
+    if not warning and input_mode != "MOUSE" and tracking_state == "TRACKING_LOST":
+        warning = "Eye tracking lost. Dwell paused. [M] Mouse"
+    if not warning and ctrl.layout_mode == "grid9" and not ctrl.experimental_grid9_calibrated:
+        warning = "Grid9 gaze locked. Complete 9-point calibration [C]"
+
+    # Chrome uses the free space around calibrated targets. It never resizes their hit areas.
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = max(0.39, min(0.55, width / 1780.0))
+    first_y = min((xform.norm_to_canvas_px(b.x1, b.y1)[1] for b in ctrl.buttons), default=height)
+    header_end = min(first_y - 2, top_inset_px + 40)
+    if header_end - top_inset_px >= 14:
+        cv2.rectangle(canvas, (0, top_inset_px), (width, header_end), pal["hud_bg"], -1)
+        message = warning or (status + f" | {ctrl.active_request_type or 'No request'}: {ctrl.active_request_status}" if ctrl.layout_mode == "focus4" else status)
+        cv2.putText(canvas, _fit_text_to_width(message, width - 24, font_scale=scale),
+                    (12, header_end - 5), font, scale,
+                    pal["pending_fg"] if warning else pal["hud_fg"], 1, cv2.LINE_AA)
+
+    shortcuts = "[L] Layout  [C] Calibrate  [M] Input  [D] Dwell  [Z] Rest Eyes  [Q] Exit"
+    if page:
+        shortcuts = "[N] Next  " + ("[P] Scan  " if ctrl.layout_mode == "horizontal2" else "") + shortcuts
+    if ctrl.ui_page == "keyboard" or ctrl.layout_mode not in ("focus4", "horizontal2", "paginated9"):
+        shortcuts = "[1-9] Select  [Enter] Confirm  [Esc] Cancel  [T] Theme  " + shortcuts
+    feedback = (
+        f"Care reply: {ctrl.latest_reply_message}" if ctrl.latest_reply_message
+        else f"{ctrl.active_request_type or 'No request'} | {ctrl.active_request_status} | Care {ctrl.connection_status}"
+    )
+    foot_y = max((xform.norm_to_canvas_px(b.x2, b.y2)[1] for b in ctrl.buttons), default=height) + 2
+    room = height - foot_y
+    if room >= 16:
+        cv2.rectangle(canvas, (0, foot_y), (width, height), pal["hud_bg"], -1)
+        if room >= 37:
+            cv2.putText(canvas, _fit_text_to_width(feedback, width - 24, font_scale=scale),
+                        (12, foot_y + 15), font, scale, pal["ack_fg"], 1, cv2.LINE_AA)
+        elif ctrl.latest_reply_message:
+            shortcuts = feedback + " | " + shortcuts
+        cv2.putText(canvas, _fit_text_to_width(shortcuts, width - 24, font_scale=scale),
+                    (12, height - 5), font, scale, pal["hud_fg"], 1, cv2.LINE_AA)
     return canvas
 
 
@@ -1860,8 +2255,8 @@ def render_calibration_target_overlay(
     cv2.addWeighted(ov, 0.90, canvas, 0.10, 0.0, canvas)
 
     # Top guidance HUD bar
-    cv2.rectangle(canvas, (0, 0), (w, 56), (14, 22, 34), -1)
-    cv2.line(canvas, (0, 56), (w, 56), (0, 180, 240), 2)
+    cv2.rectangle(canvas, (0, 0), (w, 56), bgr(brand.SURFACE), -1)
+    cv2.line(canvas, (0, 56), (w, 56), bgr(brand.PURPLE_LIGHT), 2)
     hud_top = _fit_text_to_width(
         f"FULLSCREEN CALIBRATION WIZARD | {label} | Face/Eye: {tracking_quality_txt} | Light: {lighting_txt} | Head: {head_pose_txt}",
         w - 32,
@@ -1870,8 +2265,8 @@ def render_calibration_target_overlay(
     cv2.putText(canvas, hud_top, (16, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (230, 245, 255), 1, cv2.LINE_AA)
 
     px_t, py_t = vp.norm_to_canvas_px(target_xy[0], target_xy[1])
-    ring_col = (0, 210, 255) if settling else (65, 245, 120)
-    pulse_r = int(round(42 + 6 * math.sin(phase_s * 6.0)))
+    ring_col = bgr(brand.WARNING if settling else brand.LIME)
+    pulse_r = 42
     cv2.line(canvas, (px_t - 54, py_t), (px_t + 54, py_t), (75, 95, 115), 1, cv2.LINE_AA)
     cv2.line(canvas, (px_t, py_t - 54), (px_t, py_t + 54), (75, 95, 115), 1, cv2.LINE_AA)
     cv2.circle(canvas, (px_t, py_t), pulse_r, ring_col, 2, cv2.LINE_AA)
@@ -1895,7 +2290,7 @@ def render_calibration_target_overlay(
     phase_tag = "SETTLE EYES..." if settling else f"CAPTURING ({samples_collected}/{samples_required})"
     cv2.putText(canvas, phase_tag, (max(16, min(w - 240, px_t - 78)), max(86, py_t - 48)), cv2.FONT_HERSHEY_SIMPLEX, 0.62, ring_col, 2, cv2.LINE_AA)
 
-    cv2.rectangle(canvas, (0, h - 54), (w, h), (14, 22, 34), -1)
+    cv2.rectangle(canvas, (0, h - 54), (w, h), bgr(brand.SURFACE), -1)
     bot_msg = _fit_text_to_width(f"{status_msg} | [Esc] Cancel Wizard", w - 32, font_scale=0.54)
     cv2.putText(canvas, bot_msg, (16, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (235, 245, 255), 1, cv2.LINE_AA)
 
@@ -1906,9 +2301,9 @@ def render_calibration_summary_overlay(
 ) -> None:
     """Render post-calibration review panel with region errors, layout approvals & targeted recalibration actions."""
     h, w = canvas.shape[:2]
-    cv2.rectangle(canvas, (0, 0), (w, h), (12, 18, 28), -1)
+    cv2.rectangle(canvas, (0, 0), (w, h), bgr(brand.GRAPHITE), -1)
     pad_x = max(24, int(w * 0.05))
-    cv2.putText(canvas, "ARGUS EYE CALIBRATION SUMMARY", (pad_x, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (0, 230, 255), 2, cv2.LINE_AA)
+    cv2.putText(canvas, "ARGUS EYE CALIBRATION SUMMARY", (pad_x, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.85, bgr(brand.PURPLE_LIGHT), 2, cv2.LINE_AA)
     verdict = str(summary.get("verdict_title", "Calibration Reviewed"))
     verdict_col = tuple(summary.get("verdict_color", (110, 245, 155)))
     cv2.putText(canvas, _fit_text_to_width(verdict, w - 2 * pad_x, font_scale=0.68, thickness=2), (pad_x, 86), cv2.FONT_HERSHEY_SIMPLEX, 0.68, verdict_col, 2, cv2.LINE_AA)

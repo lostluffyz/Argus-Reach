@@ -1,5 +1,6 @@
 """Local IoT telemetry, heartbeat, and caregiver event protocol (no images/landmarks/motors)."""
 
+from collections import deque
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from enum import Enum
@@ -9,6 +10,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
 
+from src.iot.sessions import clear_demo_archives, demo_archives, prepare_session
 from src.reach.events import (
     ARGUS_CARE,
     ARGUS_LINK,
@@ -57,7 +59,7 @@ CAREGIVER_REPLY_PRESETS: Tuple[str, ...] = (
     "Someone is coming",
     "Please wait",
     "Request received",
-    "Assistance provided",
+    "Request completed",
 )
 
 CANONICAL_REQUEST_SCHEMA: Dict[str, Dict[str, Any]] = {
@@ -159,6 +161,8 @@ class TelemetryMessage:
     actual_motor_command: str = "STOP"
     fps: float = 0.0
     inference_latency_ms: float = 0.0
+    capture_fps: float = 0.0
+    frame_age_ms: Optional[float] = None
     app_mode: str = "COMMUNICATION"
     tracking_available: bool = False
     calibration_quality: str = "UNKNOWN"
@@ -278,6 +282,7 @@ class LocalIoTStateStore:
         duplicate_window_s: float = 5.0,
         max_requests: int = 100,
         db_path: Optional[Path] = None,
+        session_mode: str = "persistent",
         supervisor: Optional[SafetyEventSupervisor] = None,
         health_registry: Optional[ModuleHealthRegistry] = None,
         on_rest_eyes_resume: Optional[Callable[[str], None]] = None,
@@ -288,7 +293,9 @@ class LocalIoTStateStore:
         self.heartbeat_timeout_s = float(heartbeat_timeout_s)
         self.duplicate_window_s = float(duplicate_window_s)
         self.max_requests = int(max_requests)
-        self.db_path = Path(db_path) if db_path is not None else None
+        self.session_mode = session_mode
+        self.db_path, self.session_id = prepare_session(Path(db_path) if db_path is not None else None, session_mode)
+        self.session_started_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         self.health_registry = health_registry or ModuleHealthRegistry()
         self._on_rest_eyes_resume = on_rest_eyes_resume
         self.rest_eyes_resume_requested: bool = False
@@ -320,6 +327,7 @@ class LocalIoTStateStore:
         self._requests: List[CaregiverRequestRecord] = []
         self._seen_request_ids: set[str] = set()
         self._latest_reply: Optional[Dict[str, Any]] = None
+        self._recent_replies: deque[Dict[str, Any]] = deque(maxlen=32)
         self._reminders: List[Dict[str, Any]] = []
         self._companion_status: Dict[str, Any] = {
             "expression": "IDLE",
@@ -353,6 +361,24 @@ class LocalIoTStateStore:
         if self.db_path is not None:
             self._init_sqlite()
 
+    def close_demo_session(self) -> None:
+        if self.session_mode == "demo" and self.db_path is not None:
+            (self.db_path.parent / "closed").touch(exist_ok=True)
+
+    def demo_archive_history(self) -> list[dict[str, str]]:
+        return demo_archives(self.db_path, self.session_id) if self.session_mode == "demo" else []
+
+    def clear_demo_history(self) -> int:
+        if self.session_mode != "demo":
+            raise ValueError("Demo history is accessible in demo mode only")
+        return clear_demo_archives(self.db_path, self.session_id)
+
+    def seed_demo_requests(self) -> None:
+        if self.session_mode != "demo":
+            raise ValueError("Simulated demo requests require demo mode")
+        for request_type in ("Food", "Water", "Help"):
+            self.submit_request(request_type, source="SIMULATED")
+
     def _connect_sqlite(self) -> sqlite3.Connection:
         assert self.db_path is not None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -360,6 +386,18 @@ class LocalIoTStateStore:
 
     def _init_sqlite(self) -> None:
         with closing(self._connect_sqlite()) as conn, conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS care_session (slot INTEGER PRIMARY KEY CHECK(slot = 1), "
+                "session_id TEXT NOT NULL, mode TEXT NOT NULL, started_utc TEXT NOT NULL)"
+            )
+            conn.execute("INSERT OR IGNORE INTO care_session VALUES (1, ?, ?, ?)",
+                         (self.session_id, self.session_mode, self.session_started_utc))
+            identity, mode, started = conn.execute(
+                "SELECT session_id, mode, started_utc FROM care_session WHERE slot = 1"
+            ).fetchone()
+            if mode != self.session_mode:
+                raise ValueError("Database mode does not match the requested care session")
+            self.session_id, self.session_started_utc = identity, started
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS caregiver_requests (
@@ -407,8 +445,10 @@ class LocalIoTStateStore:
                        delivery_state, acknowledgement_state, resolution_state,
                        resolved_by, resolved_utc, caregiver_reply, caregiver_reply_utc
                 FROM caregiver_requests
+                WHERE (priority = 'HIGH' AND status != 'RESOLVED') OR id IN (
+                    SELECT id FROM caregiver_requests ORDER BY id DESC LIMIT ?
+                )
                 ORDER BY id DESC
-                LIMIT ?
                 """,
                 (self.max_requests,),
             ).fetchall()
@@ -603,6 +643,8 @@ class LocalIoTStateStore:
             inference_latency_ms=float(
                 payload.get("inference_latency_ms", self._latest_telemetry.inference_latency_ms)
             ),
+            capture_fps=float(payload.get("capture_fps", 0.0)),
+            frame_age_ms=float(payload["frame_age_ms"]) if payload.get("frame_age_ms") is not None else None,
             app_mode=str(payload.get("app_mode", self._latest_telemetry.app_mode)),
             tracking_available=bool(payload.get("tracking_available", self._latest_telemetry.tracking_available)),
             calibration_quality=str(
@@ -629,6 +671,12 @@ class LocalIoTStateStore:
             self._latest_telemetry = msg
         return {"ok": True, "heartbeat_utc": now_utc, "seq": msg.seq}
 
+    def _sqlite_request_exists(self, request_id: str) -> bool:
+        with closing(self._connect_sqlite()) as conn:
+            return conn.execute(
+                "SELECT 1 FROM caregiver_requests WHERE request_id = ?", (request_id,)
+            ).fetchone() is not None
+
     def submit_request(
         self,
         request_type: str,
@@ -642,6 +690,8 @@ class LocalIoTStateStore:
     ) -> Tuple[bool, str, Optional[CaregiverRequestRecord]]:
         """Submit a caregiver request with canonical alias mapping, ID, and cross-alias duplicate guard."""
         canonical_type, preserved_type = resolve_canonical_request_type(request_type)
+        if self.session_mode == "demo" and not source.upper().startswith("SIMULATED"):
+            source = f"SIMULATED / {source}"
 
         ts = time.monotonic() if now_s is None else float(now_s)
         req_id = str(request_id or f"req_{uuid.uuid4().hex[:10]}")
@@ -649,7 +699,9 @@ class LocalIoTStateStore:
         dev_id = str(device_id or self._latest_telemetry.device_id or "nrl_argus_local")
 
         with self._lock:
-            if req_id in self._seen_request_ids:
+            if req_id in self._seen_request_ids or (
+                self.db_path is not None and self._sqlite_request_exists(req_id)
+            ):
                 return False, "duplicate_request_id", None
 
             for existing in self._requests:
@@ -678,8 +730,10 @@ class LocalIoTStateStore:
             )
             self._seen_request_ids.add(req_id)
             self._requests.insert(0, rec)
-            if len(self._requests) > self.max_requests:
-                self._requests = self._requests[: self.max_requests]
+            self._requests = self._requests[:self.max_requests] + [
+                older for older in self._requests[self.max_requests:]
+                if older.priority == "HIGH" and older.status != RequestStatus.RESOLVED
+            ]
             if self.db_path is not None:
                 with closing(self._connect_sqlite()) as conn, conn:
                     conn.execute(
@@ -878,6 +932,7 @@ class LocalIoTStateStore:
                         )
             entry = {
                 "reply_id": reply_id,
+                "session_id": self.session_id,
                 "request_id": target_rec.request_id if target_rec else request_id,
                 "request_type": target_rec.request_type if target_rec else None,
                 "message": cleaned,
@@ -885,6 +940,7 @@ class LocalIoTStateStore:
                 "timestamp_utc": now_utc,
             }
             self._latest_reply = entry
+            self._recent_replies.append(entry)
             return dict(entry)
 
     def update_companion_status(
@@ -942,6 +998,7 @@ class LocalIoTStateStore:
                 "confidence": float(obs_dict.get("confidence", 0.0)),
                 "model_version": str(obs_dict.get("model_version", "experimental_pose_heuristic_v1")),
                 "detail": str(obs_dict.get("detail", ""))[:160],
+                "timestamp_utc": str(obs_dict.get("timestamp_utc", "")),
             }
 
     def add_reminder_setting(self, *, title: str, interval_min: int = 60, language: str = "en", enabled: bool = True) -> Dict[str, Any]:
@@ -999,7 +1056,7 @@ class LocalIoTStateStore:
                     and q not in r.source.lower()
                 ):
                     continue
-                out.append(r.to_dict())
+                out.append(dict(r.to_dict(), session_id=self.session_id))
             return out
 
     def analytics_summary(self) -> Dict[str, Any]:
@@ -1085,11 +1142,19 @@ class LocalIoTStateStore:
                     0 if r.priority == "HIGH" else 1,
                 ),
             )
-            req_dicts = [r.to_dict() for r in ordered]
+            req_dicts = [dict(r.to_dict(), session_id=self.session_id) for r in ordered]
+            now = time.monotonic() if now_s is None else now_s
+            demo_escalations = [
+                r.request_id for r in ordered
+                if r.status == RequestStatus.PENDING and now - r.created_monotonic_s >= 30.0
+            ] if self.session_mode == "demo" else []
             urgent_reqs = [r for r in req_dicts if r.get("priority") == "HIGH"]
             routine_reqs = [r for r in req_dicts if r.get("priority") != "HIGH"]
             return {
                 "project": "NRL_ARGUS",
+                "session": {"id": self.session_id, "mode": self.session_mode,
+                            "started_utc": self.session_started_utc},
+                "simulated_escalation_request_ids": demo_escalations,
                 "communication_isolated_from_movement": True,
                 "physical_motors_disabled": True,
                 "sqlite_persistence": self.db_path is not None,
@@ -1105,8 +1170,10 @@ class LocalIoTStateStore:
                 "telemetry": self._latest_telemetry.to_dict(),
                 "safety_supervisor": sup_snap,
                 "module_health": self.health_registry.snapshot(),
+                "recent_requests": [dict(r.to_dict(), session_id=self.session_id) for r in self._requests[:4]],
                 "latest_request": req_dicts[0] if req_dicts else None,
                 "latest_caregiver_reply": dict(self._latest_reply) if self._latest_reply else None,
+                "caregiver_replies": [dict(reply) for reply in self._recent_replies],
                 "reply_presets": list(CAREGIVER_REPLY_PRESETS),
                 "companion_status": dict(self._companion_status),
                 "communication_mode": dict(self._communication_mode),

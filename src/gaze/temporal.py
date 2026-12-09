@@ -161,6 +161,99 @@ class OneEuroGazeFilter:
         return self._guard.commit(self._x_prev), "ACTIVE"
 
 
+class OneEuroConfidenceGazeFilter:
+    """Hybrid 1-Euro filter with confidence-aware outlier rejection and fixation deadzone."""
+
+    name = "one_euro_confidence"
+
+    def __init__(
+        self,
+        *,
+        min_cutoff: float = 1.1,
+        beta: float = 4.0,
+        d_cutoff: float = 1.0,
+        deadzone_norm: float = 0.005,
+        low_conf_reject: float = 0.40,
+        outlier_jump_norm: float = 0.28,
+        blink_hold_max_s: float = 0.45,
+    ) -> None:
+        self.min_cutoff = float(min_cutoff)
+        self.beta = float(beta)
+        self.d_cutoff = float(d_cutoff)
+        self.deadzone_norm = float(deadzone_norm)
+        self.low_conf_reject = float(low_conf_reject)
+        self.outlier_jump_norm = float(outlier_jump_norm)
+        self._guard = _BlinkTrackingGuard(blink_hold_max_s=blink_hold_max_s)
+        self._last_t: Optional[float] = None
+        self._x_prev: Optional[Tuple[float, float]] = None
+        self._dx_prev: Tuple[float, float] = (0.0, 0.0)
+
+    def reset(self) -> None:
+        self._guard.reset()
+        self._last_t = None
+        self._x_prev = None
+        self._dx_prev = (0.0, 0.0)
+
+    def update(
+        self,
+        raw_xy: Optional[Tuple[float, float]],
+        *,
+        face_detected: bool,
+        eyes_open: bool,
+        now_s: float,
+        confidence: float = 1.0,
+    ) -> Tuple[Optional[Tuple[float, float]], str]:
+        ok, held, st = self._guard.pre_check(
+            raw_xy, face_detected=face_detected, eyes_open=eyes_open, now_s=now_s
+        )
+        if not ok:
+            if st == "TRACKING_LOST":
+                self.reset()
+            return held, st
+
+        rx, ry = _clamp01(raw_xy[0]), _clamp01(raw_xy[1])  # type: ignore[index]
+        conf = max(0.0, min(1.0, float(confidence)))
+
+        if self._last_t is None or self._x_prev is None:
+            if conf < self.low_conf_reject:
+                return None, "TRACKING_LOST"
+            self._last_t = float(now_s)
+            self._x_prev = (rx, ry)
+            self._dx_prev = (0.0, 0.0)
+            return self._guard.commit(self._x_prev), "ACTIVE"
+
+        # Reject low-confidence bursts without corrupting velocity or position state
+        if conf < self.low_conf_reject:
+            self._last_t = float(now_s)
+            return self._guard.commit(self._x_prev), "ACTIVE"
+
+        dist = math.hypot(rx - self._x_prev[0], ry - self._x_prev[1])
+        if dist < self.deadzone_norm:
+            self._last_t = float(now_s)
+            return self._guard.commit(self._x_prev), "ACTIVE"
+
+        dt = max(1e-3, min(float(now_s) - self._last_t, 0.25))
+        self._last_t = float(now_s)
+
+        a_d = OneEuroGazeFilter._alpha(self.d_cutoff, dt)
+        vx = (rx - self._x_prev[0]) / dt
+        vy = (ry - self._x_prev[1]) / dt
+        dx_hat = a_d * vx + (1.0 - a_d) * self._dx_prev[0]
+        dy_hat = a_d * vy + (1.0 - a_d) * self._dx_prev[1]
+        self._dx_prev = (dx_hat, dy_hat)
+
+        speed = math.hypot(dx_hat, dy_hat)
+        eff_min = self.min_cutoff * max(0.35, conf)
+        cutoff = eff_min + self.beta * speed
+        a = OneEuroGazeFilter._alpha(cutoff, dt)
+        if conf < 0.70 and dist > self.outlier_jump_norm:
+            a *= 0.25
+        nx = a * rx + (1.0 - a) * self._x_prev[0]
+        ny = a * ry + (1.0 - a) * self._x_prev[1]
+        self._x_prev = (_clamp01(nx), _clamp01(ny))
+        return self._guard.commit(self._x_prev), "ACTIVE"
+
+
 class Kalman2DGazeFilter:
     """Constant-velocity 2D linear Kalman filter [x, y, vx, vy] with confidence-scaled R."""
 
@@ -547,6 +640,7 @@ def benchmark_temporal_gaze_filters(
     filters: Dict[str, Any] = {
         "adaptive_ema": AdaptiveEMAFilter(),
         "one_euro": OneEuroGazeFilter(),
+        "one_euro_confidence": OneEuroConfidenceGazeFilter(),
         "kalman_2d": Kalman2DGazeFilter(),
         "confidence_adaptive": ConfidenceAdaptiveGazeFilter(),
         "velocity_fixation": VelocityFixationFilter(),

@@ -156,12 +156,53 @@ def download_authorized_models(
     return {"actions": actions}
 
 
+def verify_v4_release(source: Path) -> Dict[str, Path]:
+    """Verify all listed V4 files before installing any trained artifact."""
+    root = Path(source).resolve()
+    contents = json.loads((root / "RELEASE_MANIFEST.json").read_text(encoding="utf-8"))
+    expected = {
+        "models/argus_gazenet_v4_best.pt", "models/argus_gazenet_v4_best.onnx",
+        "models/argus_gazenet_v4_best.onnx.data", "models/manifest_sha256.json",
+        "source/argus_gazenet_v4.py", "source/train_colab_v4.py",
+        "reports/v4_independent_test.json", "reports/v4_cpu_benchmark.json",
+        "reports/preprocessing_stats.json",
+    }
+    if set(contents) != expected:
+        raise ValueError("The V4 release manifest does not list exactly the expected release files")
+    files = {}
+    for relative in sorted(expected):
+        candidate = root / relative
+        spec = contents[relative]
+        if not candidate.resolve().is_relative_to(root) or not candidate.is_file():
+            raise ValueError(f"Missing or invalid V4 release path: {relative}")
+        if candidate.stat().st_size != spec["size_bytes"] or compute_sha256(candidate) != spec["sha256"]:
+            raise ValueError(f"V4 release integrity mismatch: {relative}")
+        files[relative] = candidate
+    inner = json.loads(files["models/manifest_sha256.json"].read_text(encoding="utf-8"))
+    for name, digest in inner.items():
+        if contents.get("models/" + name, {}).get("sha256") != digest:
+            raise ValueError(f"Inconsistent V4 model manifest digest: {name}")
+    return files
+
+
+def install_v4_release(source: Path, *, repo_root: Path = PROJECT_ROOT) -> Dict[str, Any]:
+    """Install the original verified weights only, without copying source or reports."""
+    files = verify_v4_release(source)
+    with tempfile.TemporaryDirectory(prefix="argus-v4-models-") as directory:
+        isolated = Path(directory)
+        for relative, original in files.items():
+            if relative.endswith((".pt", ".onnx", ".onnx.data")):
+                shutil.copyfile(original, isolated / original.name)
+        return import_models_from_source(isolated, repo_root=repo_root)
+
+
 def export_model_bundle(
     output_archive: Path,
     *,
     repo_root: Path = PROJECT_ROOT,
     manifest_path: Optional[Path] = None,
     include_optional: bool = False,
+    include_v4: bool = False,
 ) -> Dict[str, Any]:
     """Package locally verified models into a portable archive (.tar.gz or .zip) for private Pi transfer."""
     manifest = load_model_manifest(manifest_path, repo_root=repo_root)
@@ -171,9 +212,14 @@ def export_model_bundle(
 
     files_to_pack: List[Path] = []
     for spec in manifest.get("models", []):
-        if not include_optional and not bool(spec.get("required", False)):
+        is_v4 = spec["model_id"].startswith("gazenet_v4_")
+        if is_v4 and not include_v4:
+            continue
+        if not is_v4 and not include_optional and not bool(spec.get("required", False)):
             continue
         p = repo_root / str(spec["relative_path"])
+        if is_v4 and not p.is_file():
+            raise FileNotFoundError(f"V4 bundle requires the complete release: {p}")
         if p.is_file():
             if compute_sha256(p) != str(spec["sha256"]).lower():
                 raise ValueError(f"Refusing to pack corrupt/mismatched model: {spec['relative_path']}")
@@ -219,65 +265,78 @@ def import_models_from_source(
     if not src.exists():
         raise FileNotFoundError(f"Model source not found: {src}")
 
-    imported: List[str] = []
+    payloads: Dict[str, bytes] = {}
+
+    def collect(name: str, data: bytes) -> None:
+        spec = spec_by_rel[name]
+        if name in payloads:
+            raise ValueError(f"Duplicate model member: {name}")
+        if hashlib.sha256(data).hexdigest() != str(spec["sha256"]).lower():
+            raise ValueError(f"SHA-256 mismatch importing {name}")
+        if spec.get("size_bytes") and len(data) != int(spec["size_bytes"]):
+            raise ValueError(f"Size mismatch importing {name}")
+        payloads[name] = data
+
     if src.is_dir():
-        for rel_str, spec in spec_by_rel.items():
-            cand = src / rel_str
-            if not cand.is_file():
-                cand = src / Path(rel_str).name
-            if cand.is_file():
-                if compute_sha256(cand) != str(spec["sha256"]).lower():
-                    raise ValueError(f"SHA-256 mismatch importing {cand} for {rel_str}")
-                dest = repo_root / rel_str
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(cand, dest)
-                imported.append(rel_str)
-        return {"source": str(src), "imported": imported}
+        for name in spec_by_rel:
+            candidate = src / name
+            if not candidate.is_file():
+                candidate = src / Path(name).name
+            if candidate.is_file():
+                collect(name, candidate.read_bytes())
+    elif zipfile.is_zipfile(src):
+        with zipfile.ZipFile(src) as archive:
+            for member in archive.infolist():
+                if member.is_dir():
+                    continue
+                name = _safe_extract_member(member.filename).as_posix()
+                if name in spec_by_rel:
+                    collect(name, archive.read(member))
+    else:
+        try:
+            with tarfile.open(src, "r:*") as archive:
+                for member in archive:
+                    if not member.isfile():
+                        continue
+                    name = _safe_extract_member(member.name).as_posix()
+                    if name in spec_by_rel:
+                        with archive.extractfile(member) as stream:
+                            collect(name, stream.read())
+        except tarfile.TarError as exc:
+            raise ValueError(f"Unsupported or malformed archive {src}: {exc}") from exc
 
-    if zipfile.is_zipfile(src):
-        with zipfile.ZipFile(src, "r") as zf:
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                safe_p = _safe_extract_member(info.filename)
-                norm = safe_p.as_posix()
-                if norm not in spec_by_rel:
-                    continue
-                data = zf.read(info.filename)
-                got_hash = hashlib.sha256(data).hexdigest()
-                exp_hash = str(spec_by_rel[norm]["sha256"]).lower()
-                if got_hash != exp_hash:
-                    raise ValueError(f"SHA-256 mismatch in archive for {norm}: got {got_hash}, expected {exp_hash}")
-                dest = repo_root / norm
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
-                imported.append(norm)
-        return {"source": str(src), "imported": imported}
+    for spec in spec_by_rel.values():
+        group = spec.get("bundle_group")
+        if group:
+            members = {name for name, member in spec_by_rel.items() if member.get("bundle_group") == group}
+            if members & payloads.keys() and not members <= payloads.keys():
+                raise ValueError(f"Incomplete model bundle group: {group}")
 
-    try:
-        with tarfile.open(src, "r:*") as tf:
-            for member in tf.getmembers():
-                if not member.isfile():
-                    continue
-                safe_p = _safe_extract_member(member.name)
-                norm = safe_p.as_posix()
-                if norm not in spec_by_rel:
-                    continue
-                fobj = tf.extractfile(member)
-                if fobj is None:
-                    continue
-                data = fobj.read()
-                got_hash = hashlib.sha256(data).hexdigest()
-                exp_hash = str(spec_by_rel[norm]["sha256"]).lower()
-                if got_hash != exp_hash:
-                    raise ValueError(f"SHA-256 mismatch in tar archive for {norm}: got {got_hash}, expected {exp_hash}")
-                dest = repo_root / norm
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
-                imported.append(norm)
-        return {"source": str(src), "imported": imported}
-    except tarfile.TarError as exc:
-        raise ValueError(f"Unsupported or malformed archive {src}: {exc}") from exc
+    for name in payloads:
+        dest = repo_root / name
+        if spec_by_rel[name]["model_id"].startswith("gazenet_v4_") and dest.exists():
+            if compute_sha256(dest) != spec_by_rel[name]["sha256"]:
+                raise FileExistsError(f"Refusing to overwrite a different V4 artifact: {dest}")
+
+    # Commit external weights first. An interrupted transfer cannot activate a partial ONNX model.
+    for name in sorted(payloads, key=lambda member: not member.endswith(".onnx.data")):
+        dest = repo_root / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
+            stream.write(payloads[name])
+        staged = Path(stream.name)
+        try:
+            if spec_by_rel[name]["model_id"].startswith("gazenet_v4_"):
+                try:
+                    os.link(staged, dest)
+                except FileExistsError:
+                    if compute_sha256(dest) != spec_by_rel[name]["sha256"]:
+                        raise
+            else:
+                os.replace(staged, dest)
+        finally:
+            staged.unlink(missing_ok=True)
+    return {"source": str(src), "imported": list(payloads)}
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -287,6 +346,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--download", action="store_true", help="Download authorized Apache-2.0 MediaPipe .task models")
     parser.add_argument("--export-bundle", type=Path, default=None, help="Create portable model transfer bundle (.tar.gz or .zip)")
     parser.add_argument("--from-archive", type=Path, default=None, help="Install & verify models from a .tar.gz/.zip archive")
+    parser.add_argument("--from-v4-release", type=Path, help="Verify and install the private extracted V4 release")
+    parser.add_argument("--verify-v4-release", type=Path, help="Verify the extracted V4 release without installing it")
+    parser.add_argument("--include-v4", action="store_true", help="Add the complete V4 model set to a private export")
+    parser.add_argument("--require-v4", action="store_true", help="Fail if any installed V4 artifact is unverified")
     parser.add_argument("--from-dir", type=Path, default=None, help="Install & verify models from a local directory")
     parser.add_argument("--include-optional", action="store_true", help="Include optional models when exporting")
     parser.add_argument("--dry-run", action="store_true", help="Preview downloads without writing files")
@@ -294,6 +357,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     out_payload: Dict[str, Any] = {}
+    if args.verify_v4_release is not None:
+        checked = verify_v4_release(args.verify_v4_release)
+        out_payload["verified_v4_release_files"] = sorted(checked)
+        if not args.json:
+            print(f"Verified V4 release: {len(checked)} files")
+    if args.from_v4_release is not None:
+        out_payload["import_v4_release"] = install_v4_release(args.from_v4_release)
     if args.from_archive is not None:
         out_payload["import_archive"] = import_models_from_source(args.from_archive)
     if args.from_dir is not None:
@@ -301,7 +371,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.download:
         out_payload["download"] = download_authorized_models(dry_run=bool(args.dry_run))
     if args.export_bundle is not None:
-        out_payload["export"] = export_model_bundle(args.export_bundle, include_optional=bool(args.include_optional))
+        out_payload["export"] = export_model_bundle(args.export_bundle, include_optional=bool(args.include_optional), include_v4=args.include_v4)
 
     report = verify_models()
     out_payload["verification"] = report
@@ -320,6 +390,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("      On laptop: python scripts/setup_models.py --export-bundle argus_private_models.tar.gz")
             print("      On Pi/clone: python scripts/setup_models.py --from-archive argus_private_models.tar.gz")
 
+    if args.require_v4 and any(
+        m["status"] != "VERIFIED" for m in report["models"] if m["model_id"].startswith("gazenet_v4_")
+    ):
+        return 1
     if args.strict and not report["all_required_verified"]:
         return 1
     return 0

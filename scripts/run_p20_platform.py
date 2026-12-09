@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import resource
 import sys
 import time
 from typing import Any, Dict, List, Optional
@@ -15,6 +14,8 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from src import _resource_compat as resource
 
 from src.camera import CameraFrame, CameraStatus
 from src.control import WheelchairCommand
@@ -97,7 +98,7 @@ def collect_system_health() -> Dict[str, Any]:
             "live_session_latency": "UNAVAILABLE (idle)",
         },
         "active_models": {
-            "gaze_primary": "gazenet_ds_cnn_onnx",
+            "gaze_primary": "gazenet_v4_onnx",
             "gaze_registry_ready": f"{reg['ready_count']}/{reg['total_models']}",
             "hand_primary": "Hand V2 (104D MLP)" if hand_ok else "UNAVAILABLE",
         },

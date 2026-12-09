@@ -11,6 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.camera.devices import add_camera_arguments
 from src.camera import (
     OpenCVCamera,
     CameraSource,
@@ -44,7 +45,8 @@ def run_recognition_preview(
 
     if camera is None:
         camera = OpenCVCamera(
-            camera_index=args.camera_index,
+            camera_index=getattr(args, "camera_index", None),
+            camera_device=getattr(args, "camera_device", None),
             width=args.width,
             height=args.height,
             target_fps=args.fps,
@@ -185,7 +187,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="NRL_ARGUS P2.5/P2.6 live hand recognition")
     parser.add_argument("--checkpoint", type=Path, default=default_ckpt)
     parser.add_argument("--landmarker-model", type=Path, default=DEFAULT_HAND_MODEL_PATH)
-    parser.add_argument("--camera-index", type=int, default=0)
+    add_camera_arguments(parser)
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
     parser.add_argument("--fps", type=float, default=30.0)

@@ -2,7 +2,7 @@
 
 ## Quick Launch (Project Root)
 ```bash
-cd /home/dipesh/Documents/Dipesh/NRL_Project
+cd .
 
 # Master interactive menu (1-9)
 bash scripts/launch_argus.sh

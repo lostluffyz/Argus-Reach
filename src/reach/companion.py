@@ -10,6 +10,10 @@ import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import cv2
+
+from src.camera.display import fit_canvas_text
+from src.ui import brand
+from src.ui.brand import bgr
 import numpy as np
 
 from src.reach.events import (
@@ -180,6 +184,8 @@ class VirtualCompanionController:
         self._last_synced_req_id: Optional[str] = None
         self._last_synced_ack_id: Optional[str] = None
         self._last_synced_reply_id: Optional[str] = None
+        self._session_id: Optional[str] = None
+        self._reminder_deadlines: Dict[str, float] = {}
         self.health_registry.update(
             ARGUS_COMPANION,
             ModuleHealthStatus.OK,
@@ -403,6 +409,21 @@ class VirtualCompanionController:
         sup = snap.get("safety_supervisor", {})
         urgent_active = int(sup.get("active_urgent_count", 0)) > 0
         rest_eyes = bool(snap.get("communication_mode", {}).get("rest_eyes_mode", False))
+        now = time.monotonic() if now_s is None else now_s
+        session_id = snap.get("session", {}).get("id")
+        changed = session_id is not None and session_id != self._session_id and (
+            self._session_id is not None or self._last_synced_req_id is None
+        )
+        if session_id is not None:
+            self._session_id = session_id
+        if changed:
+            self._last_synced_req_id = None
+            self._last_synced_reply_id = None
+            self._last_synced_ack_id = (snap.get("latest_request") or {}).get("request_id")
+            self._reminder_deadlines.clear()
+            self.current_message = "ARGUS Companion ready."
+            self.expression = CompanionExpression.IDLE
+            self._last_speak_s = -1e9
 
         lr = snap.get("latest_request")
         if isinstance(lr, dict) and lr.get("request_id"):
@@ -429,23 +450,37 @@ class VirtualCompanionController:
         elif self._last_synced_req_id is None:
             self._last_synced_req_id = "__NONE__"
 
-        rep = snap.get("latest_caregiver_reply")
-        if isinstance(rep, dict) and rep.get("reply_id"):
-            rep_id = str(rep["reply_id"])
-            if self._last_synced_reply_id is None:
-                self._last_synced_reply_id = rep_id
-            elif rep_id != self._last_synced_reply_id:
-                self._last_synced_reply_id = rep_id
+        replies = snap.get("caregiver_replies") or [snap.get("latest_caregiver_reply")]
+        replies = [r for r in replies if isinstance(r, dict) and r.get("reply_id")]
+        if self._last_synced_reply_id is not None:
+            cursor = next((i + 1 for i, r in enumerate(replies) if r["reply_id"] == self._last_synced_reply_id), 0)
+            for reply in replies[cursor:]:
                 self.announce(
-                    str(rep.get("message", "Someone is coming")),
-                    event_id=f"comp_rep_{rep_id}",
-                    expression=CompanionExpression.CAREGIVER_REPLY_RECEIVED,
-                    now_s=now_s,
+                    str(reply["message"]), event_id=f"comp_rep_{reply['reply_id']}",
+                    expression=CompanionExpression.CAREGIVER_REPLY_RECEIVED, now_s=now_s,
                 )
-        elif self._last_synced_reply_id is None:
-            self._last_synced_reply_id = "__NONE__"
+        self._last_synced_reply_id = replies[-1]["reply_id"] if replies else "__NONE__"
+        self._sync_session_reminders(snap.get("reminders", []), now, conn and not urgent_active and not rest_eyes)
 
         return self.sync_from_state(rest_eyes=rest_eyes, urgent_alert=urgent_active, connected=conn, now_s=now_s)
+
+    def _sync_session_reminders(self, reminders: List[Dict[str, Any]], now: float, available: bool) -> None:
+        active_ids = {item["reminder_id"] for item in reminders if item.get("enabled") and item.get("reminder_id")}
+        self._reminder_deadlines = {k: v for k, v in self._reminder_deadlines.items() if k in active_ids}
+        for item in reminders:
+            key = item.get("reminder_id")
+            if key not in active_ids:
+                continue
+            seconds = max(5, int(item["interval_min"])) * 60
+            deadline = self._reminder_deadlines.setdefault(key, now + seconds)
+            if now < deadline:
+                continue
+            self._reminder_deadlines[key] = now + seconds
+            if available and not self.privacy_mode:
+                language = item.get("language", self.language)
+                label = "याद दिलाना" if language == "hi" else "Reminder"
+                self.announce(f"{label}: {item['title']}", language=language,
+                              expression=CompanionExpression.REMINDER, now_s=now)
 
     def schedule_reminder(
         self,
@@ -491,13 +526,17 @@ def companion_demo_button_rects(width: int = 800, height: int = 480) -> List[Tup
     n = len(COMPANION_DEMO_CONTROLS)
     mx = 16
     gap = 6
-    bw = max(48, (width - 2 * mx - (n - 1) * gap) // n)
-    y1 = max(200, height - 66)
-    y2 = height - 34
+    columns = n if width >= 900 else (n + 1) // 2
+    rows = (n + columns - 1) // columns
+    bw = (width - 2 * mx - (columns - 1) * gap) // columns
+    row_height = 34
+    top = height - 34 - rows * (row_height + gap)
     out: List[Tuple[str, str, str, int, int, int, int]] = []
     for i, (k_txt, lbl, st_name) in enumerate(COMPANION_DEMO_CONTROLS):
-        x1 = mx + i * (bw + gap)
-        out.append((k_txt, lbl, st_name, x1, y1, x1 + bw, y2))
+        row, col = divmod(i, columns)
+        x1 = mx + col * (bw + gap)
+        y1 = top + row * (row_height + gap)
+        out.append((k_txt, lbl, st_name, x1, y1, x1 + bw, y1 + row_height))
     return out
 
 
@@ -507,25 +546,29 @@ def render_companion_window(
     width: int = 800,
     height: int = 480,
     phase_s: float = 0.0,
+    reduced_motion: bool = False,
+    standalone: bool = False,
+    simulated_preview: bool = False,
 ) -> np.ndarray:
-    """Render clean, animated expressive robot face with connection, speech & demo controls."""
-    themes = {
-        CompanionExpression.IDLE: ((16, 28, 46), (120, 220, 255)),
-        CompanionExpression.CONNECTING: ((18, 34, 52), (90, 215, 255)),
-        CompanionExpression.LISTENING: ((14, 42, 62), (0, 240, 255)),
-        CompanionExpression.REQUEST_RECEIVED: ((18, 48, 72), (100, 255, 200)),
-        CompanionExpression.SPEAKING: ((14, 52, 42), (90, 255, 165)),
-        CompanionExpression.CAREGIVER_REPLY_RECEIVED: ((16, 56, 48), (110, 255, 175)),
-        CompanionExpression.REMINDER: ((44, 38, 16), (115, 225, 255)),
-        CompanionExpression.ALERT: ((22, 22, 90), (140, 180, 255)),
-        CompanionExpression.OFFLINE: ((28, 30, 38), (155, 170, 190)),
-        CompanionExpression.PRIVACY_MODE: ((12, 14, 20), (150, 165, 190)),
-        CompanionExpression.RESTING: ((18, 20, 28), (160, 190, 220)),
+    """Render connection, expression and rehearsal controls without remote robotics."""
+    colors = {
+        CompanionExpression.CONNECTING: brand.WARNING,
+        CompanionExpression.LISTENING: brand.LIME,
+        CompanionExpression.SPEAKING: brand.LIME,
+        CompanionExpression.CAREGIVER_REPLY_RECEIVED: brand.SUCCESS,
+        CompanionExpression.REQUEST_RECEIVED: brand.SUCCESS,
+        CompanionExpression.REMINDER: brand.WARNING,
+        CompanionExpression.ALERT: brand.DANGER,
+        CompanionExpression.OFFLINE: brand.MUTED,
+        CompanionExpression.PRIVACY_MODE: brand.MUTED,
+        CompanionExpression.RESTING: brand.MUTED,
     }
-    bg, accent = themes.get(companion.expression, ((16, 28, 46), (120, 220, 255)))
-    canvas = np.full((height, width, 3), bg, dtype=np.uint8)
+    accent = bgr(colors.get(companion.expression, brand.PURPLE_LIGHT))
+    if reduced_motion:
+        phase_s = 0.5
+    canvas = np.full((height, width, 3), bgr(brand.GRAPHITE), dtype=np.uint8)
 
-    cx, cy = width // 2, int(height * 0.42)
+    cx, cy = width // 2, int(height * 0.36)
     eye_dx = max(70, int(width * 0.14))
     eye_y = cy - int(height * 0.06)
 
@@ -565,47 +608,60 @@ def render_companion_window(
         else:
             cv2.ellipse(canvas, (cx, cy + 36), (42, 22), 0, 15, 165, accent, 5, cv2.LINE_AA)
 
-    # Top Header & Live Connection / Speech Status Bar
-    hb_str = f" | HB {companion.heartbeat_age_s:.1f}s" if companion.heartbeat_age_s is not None else ""
-    link_str = (
-        f"LIVE CARE LINK{hb_str}"
-        if (companion.connected and not companion.demo_mode)
-        else ("SIMULATED DEMO" if companion.demo_mode else ("AUTH NEEDED (401)" if companion.auth_required else companion.expression.value))
-    )
-    speech_str = "TTS:OFF"
+    # Identity, source, and current expression are distinct from the face itself.
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    cv2.rectangle(canvas, (0, 0), (width, 48), (0, 0, 0), -1)
+    cv2.line(canvas, (0, 48), (width, 48), bgr(brand.LINE), 1)
+    logo = brand.native_lockup(124)
+    if logo is not None and width > 300:
+        canvas[5:5 + logo.shape[0], 12:12 + logo.shape[1]] = logo
+    else:
+        cv2.putText(canvas, "ARGUS", (12, 29), font, 0.62, bgr(brand.TEXT), 2, cv2.LINE_AA)
+    cv2.putText(canvas, "Companion", (148, 29), font, 0.60, bgr(brand.TEXT), 1, cv2.LINE_AA)
+
+    if companion.demo_mode or simulated_preview:
+        link = "SIMULATED DEMO"
+    elif standalone:
+        link = "STANDALONE"
+    elif companion.auth_required:
+        link = "CARE AUTH REQUIRED"
+    elif companion.connected:
+        link = "CARE CONNECTED"
+    else:
+        link = "CARE " + ("CONNECTING" if companion.expression == CompanionExpression.CONNECTING else "OFFLINE")
+    speech = "Speech off"
     if companion.speech_service is not None:
-        bs = getattr(companion.speech_service, "backend_status", None)
-        speech_str = (
-            "TTS:MUTED"
-            if getattr(companion.speech_service, "muted", False)
-            else (f"TTS:{bs.backend_name}" if bs and bs.available else "TTS:FALLBACK_TEXT")
+        backend = companion.speech_service.backend_status
+        speech = "Speech muted" if companion.speech_service.muted else (
+            f"Speech: {backend.backend_name}" if backend and backend.available else "Text feedback"
         )
-    cv2.putText(canvas, f"ARGUS COMPANION: {companion.expression.value}", (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.72, accent, 2, cv2.LINE_AA)
-    cv2.putText(canvas, f"Link: {link_str} | {speech_str}", (20, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (210, 232, 248), 1, cv2.LINE_AA)
-    if companion.demo_mode:
-        cv2.rectangle(canvas, (width - 210, 12), (width - 16, 42), (30, 85, 165), -1)
-        cv2.putText(canvas, "SIMULATED DEMO", (width - 196, 33), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (255, 255, 255), 2, cv2.LINE_AA)
+    heartbeat = f" | HB {companion.heartbeat_age_s:.1f}s" if companion.heartbeat_age_s is not None else ""
+    state_line = f"{link}{heartbeat}  |  {speech}"
+    cv2.putText(canvas, fit_canvas_text(state_line, width - 32, font_scale=0.53),
+                (16, 72), font, 0.53, accent, 1, cv2.LINE_AA)
 
-    msg = companion.current_message[:74]
-    cv2.putText(canvas, msg, (20, height - 86), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (240, 248, 255), 2, cv2.LINE_AA)
+    controls = companion_demo_button_rects(width, height)
+    control_top = controls[0][4]
+    state = companion.expression.value.replace("_", " ").title()
+    title_width = cv2.getTextSize(state, font, 0.82, 2)[0][0]
+    cv2.putText(canvas, state, (max(16, (width - title_width) // 2), control_top - 68),
+                font, 0.82, accent, 2, cv2.LINE_AA)
+    message = fit_canvas_text(companion.current_message, width - 32, font_scale=0.49)
+    msg_width = cv2.getTextSize(message, font, 0.49, 1)[0][0]
+    cv2.putText(canvas, message, (max(16, (width - msg_width) // 2), control_top - 43),
+                font, 0.49, bgr(brand.TEXT), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "Simulated expressions", (16, control_top - 10),
+                font, 0.46, bgr(brand.MUTED), 1, cv2.LINE_AA)
 
-    # Clickable Interactive Demo Controls
-    for k_txt, lbl, st_name, x1, y1, x2, y2 in companion_demo_button_rects(width, height):
-        active = companion.expression.value == st_name
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), (18, 105, 165) if active else (30, 42, 60), -1)
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), accent if active else (95, 118, 145), 1)
-        cv2.putText(canvas, f"{k_txt}:{lbl}", (x1 + 4, y2 - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (240, 248, 255), 1, cv2.LINE_AA)
-
-    cv2.putText(
-        canvas,
-        "Mobility: DISABLED | ESP32 HW: DISABLED | Keys [1-9,0] Test States (Demo) | [P] Privacy | [Q] Exit",
-        (20, height - 12),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.42,
-        (190, 210, 230),
-        1,
-        cv2.LINE_AA,
-    )
+    for key, label, state_name, x1, y1, x2, y2 in controls:
+        active = companion.demo_mode and companion.expression.value == state_name
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), bgr(brand.SELECTED if active else brand.SURFACE), -1)
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), bgr(brand.PURPLE_LIGHT if active else brand.CONTROL_LINE), 1)
+        caption = fit_canvas_text(f"{key}  {label}", x2 - x1 - 12, font_scale=0.41)
+        cv2.putText(canvas, caption, (x1 + 6, y2 - 10), font, 0.41, bgr(brand.TEXT), 1, cv2.LINE_AA)
+    foot = "Virtual only  |  Physical motor: STOP  |  [P] Privacy  [R] Reminder  [Q] Exit"
+    cv2.putText(canvas, fit_canvas_text(foot, width - 32, font_scale=0.43), (16, height - 13),
+                font, 0.43, bgr(brand.MUTED), 1, cv2.LINE_AA)
     return canvas
 
 

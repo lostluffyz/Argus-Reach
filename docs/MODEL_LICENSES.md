@@ -1,6 +1,6 @@
 # Model Licenses & Provisioning Strategy — NRL_ARGUS
 
-> **Key Rule:** Public availability of a URL or research paper does **not** imply permissive commercial/public GitHub redistribution. All `.pt`, `.onnx`, `.task`, and `.npz` binary weights are excluded from public Git history and verified via [models/MODEL_MANIFEST.json](file:///home/dipesh/Documents/Dipesh/NRL_Project/models/MODEL_MANIFEST.json) + `scripts/setup_models.py`.
+> **Key Rule:** Public availability of a URL or research paper does **not** imply permissive commercial/public GitHub redistribution. All `.pt`, `.onnx`, `.task`, and `.npz` binary weights are excluded from public Git history and verified via [models/MODEL_MANIFEST.json](https://github.com/lostluffyz/Argus-Reach/blob/main/models/MODEL_MANIFEST.json) + `scripts/setup_models.py`.
 
 ---
 

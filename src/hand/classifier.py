@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import logging
 from pathlib import Path
 import time
-from typing import Deque, Dict, Optional, Tuple
+from typing import Any, Deque, Dict, Optional, Tuple
 
 import torch
 

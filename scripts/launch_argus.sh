@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Portable NRL_ARGUS launcher for Arch Linux (.venv) and Raspberry Pi 4B (.venv_pi).
+# Portable NRL_ARGUS launcher for Linux, Raspberry Pi 4B, and Windows Git Bash.
 set -u
 
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || exit 1
@@ -11,7 +11,9 @@ os_name="$(uname -s)"
 # Select appropriate virtualenv automatically (respect explicit ARGUS_PYTHON override)
 python_exe="${ARGUS_PYTHON:-}"
 if [[ -z "$python_exe" ]]; then
-    if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]] && [[ -x "$project_dir/.venv_pi/bin/python" ]]; then
+    if [[ "$os_name" == MINGW* || "$os_name" == MSYS* || "$os_name" == CYGWIN* ]] && [[ -x "$project_dir/.venv-win/Scripts/python.exe" ]]; then
+        python_exe="$project_dir/.venv-win/Scripts/python.exe"
+    elif [[ "$arch" == "aarch64" || "$arch" == "arm64" ]] && [[ -x "$project_dir/.venv_pi/bin/python" ]]; then
         python_exe="$project_dir/.venv_pi/bin/python"
     elif [[ -x "$project_dir/.venv/bin/python" ]]; then
         python_exe="$project_dir/.venv/bin/python"
@@ -44,6 +46,9 @@ elif [[ -z "${QT_QPA_PLATFORM:-}" ]]; then
 fi
 
 has_gui_display() {
+    if [[ "$os_name" == MINGW* || "$os_name" == MSYS* || "$os_name" == CYGWIN* ]]; then
+        return 0
+    fi
     [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]
 }
 
@@ -79,13 +84,30 @@ if [[ $# -ge 1 ]]; then
             if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
                 exec "$python_exe" scripts/run_argus.py --reach-profile pi4_single_device --gaze-backend gazenet_ds_cnn_onnx --threads 2 --calib-points 9 "$@"
             else
-                exec "$python_exe" scripts/run_argus.py --gaze-backend gazenet_ds_cnn_onnx --threads 2 --calib-points 16 --layout paginated9 --lan "$@"
+                consent_args=()
+                has_consent=0
+                for a in "$@"; do
+                    if [[ "$a" == "--camera-consent" || "$a" == "--no-camera" ]]; then
+                        has_consent=1
+                        break
+                    fi
+                done
+                if [[ "$has_consent" -eq 0 && -t 0 ]]; then
+                    read -r -p "ARGUS Assist camera privacy: process video locally with no recording by default. Confirm patient/guardian consent? [y/N] " reply
+                    if [[ "$reply" =~ ^[Yy]$ ]]; then
+                        consent_args=(--camera-consent)
+                    else
+                        printf '[INFO] Launch cancelled without camera consent. Pass --no-camera for offline review.\n' >&2
+                        exit 2
+                    fi
+                fi
+                exec "$python_exe" scripts/run_argus.py --reach-profile desktop_external_webcam --gaze-backend gazenet_v4_onnx --threads 2 --calib-points 16 --dwell-seconds 1.5 --layout reach3 --lan --session-mode demo --communication-only "${consent_args[@]}" "$@"
             fi
             ;;
         drive)
             check_gui_or_explain "$subcmd" "$@"
             check_models_warn
-            exec "$python_exe" scripts/run_hand_simulator_live.py --mode ai --checkpoint models/hand_v2/hand_mlp_v2_selected.pt "$@"
+            exec "$python_exe" scripts/run_hand_simulator_live.py --mode ai --motion-v4 --prefer-external-camera --checkpoint models/hand_v2/hand_mlp_v2_selected.pt "$@"
             ;;
         care)
             exec "$python_exe" scripts/run_dashboard.py "$@"
@@ -100,10 +122,13 @@ if [[ $# -ge 1 ]]; then
         eye-lab)
             check_gui_or_explain "$subcmd" "$@"
             check_models_warn
-            exec "$python_exe" scripts/run_eye_diagnostic.py --gaze-backend gazenet_ds_cnn_onnx --threads 2 --calib-points 16 "$@"
+            exec "$python_exe" scripts/run_eye_diagnostic.py --gaze-backend gazenet_v4_onnx --threads 2 --calib-points 16 "$@"
             ;;
         health)
             exec "$python_exe" scripts/run_p20_platform.py health "$@"
+            ;;
+        cameras)
+            exec "$python_exe" scripts/diagnose_cameras.py "$@"
             ;;
         diagnose)
             exec "$python_exe" scripts/diagnose_pi_runtime.py "$@"
@@ -122,12 +147,12 @@ if [[ $# -ge 1 ]]; then
             exec "$python_exe" scripts/run_argus_launcher.py "$@"
             ;;
         --help|-h)
-            printf 'Usage: %s [assist|drive|care|watch|companion|eye-lab|health|diagnose|models|demo|tests|gui]\n' "$0"
+            printf 'Usage: %s [assist|drive|care|watch|companion|eye-lab|health|cameras|diagnose|models|demo|tests|gui]\n' "$0"
             exit 0
             ;;
         *)
             printf 'Unknown subcommand: %s\n' "$subcmd" >&2
-            printf 'Usage: %s [assist|drive|care|watch|companion|eye-lab|health|diagnose|models|demo|tests|gui]\n' "$0" >&2
+            printf 'Usage: %s [assist|drive|care|watch|companion|eye-lab|health|cameras|diagnose|models|demo|tests|gui]\n' "$0" >&2
             exit 2
             ;;
     esac

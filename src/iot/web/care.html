@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050505">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/brand/argus-lockup.jpg" type="image/jpeg">
+  <link rel="stylesheet" href="/care.css">
+  <script src="/care.js" defer></script>
+  <title>Workspace · ARGUS Care</title>
+</head>
+<body>
+  <a class="skip-link" href="#requests">Skip to care requests</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <div class="brand">
+        <div class="logo"><img src="/brand/argus-lockup.jpg" width="1120" height="319" alt="ARGUS"></div>
+        <span>Care</span>
+      </div>
+      <nav aria-label="Care workspace">
+        <a href="#requests">Requests</a>
+        <a href="#history">History</a>
+        <a href="#operations">System</a>
+      </nav>
+      <span id="connBadge" class="badge warn connection" role="status">CONNECTING</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="workspace-heading">
+      <div>
+        <h1>Care workspace</h1>
+        <p class="muted" id="sessionSummary" aria-live="polite">Connecting to Care…</p>
+        <div class="btn-row">
+          <button id="themeToggle" type="button">Light theme</button>
+          <button id="languageToggle" type="button" lang="hi">हिन्दी</button>
+          <button id="activateSound" type="button">Enable sound</button>
+        </div>
+      </div>
+      <div class="status-strip" aria-label="System status">
+        <span id="supBadge" class="badge warn" role="status">SAFETY: CHECKING</span>
+        <span class="badge badge-neutral">Physical motor: STOP</span>
+      </div>
+    </div>
+    <noscript><p class="notice">Enable JavaScript for live requests such as Water (<span lang="hi">पानी</span>) and for caregiver replies.</p></noscript>
+    <p id="actionFeedback" class="action-feedback" role="status"></p>
+
+    <div class="workspace">
+      <section id="requests" class="request-column" aria-labelledby="requestsHeading">
+        <h2 id="requestsHeading" tabindex="-1">Requests</h2>
+        <section id="urgentSafetySection" class="panel urgent-box" aria-labelledby="urgentHeading" hidden>
+          <h3 id="urgentHeading">Urgent safety alerts <span lang="hi">सुरक्षा चेतावनी</span></h3>
+          <p class="notice" id="mobLockBanner"></p>
+          <div id="urgentSafetyList"></div>
+        </section>
+        <section id="urgentRequestsSection" class="panel urgent-box" aria-labelledby="urgentRequestsHeading" hidden>
+          <h3 id="urgentRequestsHeading">Urgent requests <span lang="hi">तत्काल अनुरोध</span></h3>
+          <div id="urgentRequestsList"></div>
+        </section>
+        <section id="pendingSection" class="panel pending-box" aria-labelledby="pendingHeading">
+          <div class="section-head">
+            <h3 id="pendingHeading">Recent requests <span lang="hi">हाल के अनुरोध</span></h3>
+            <span class="badge badge-neutral" id="pendingCount" aria-live="polite">—</span>
+          </div>
+          <div id="pendingList" aria-busy="true"><p class="empty">Loading requests…</p></div>
+          <a href="#historyHeading" class="button-link" id="viewAllRequests">View all requests</a>
+        </section>
+        <section id="latestReqSection" class="panel">
+          <div class="section-head">
+            <h3>Reply <span lang="hi">उत्तर</span></h3>
+            <span id="commModeBadge" class="badge badge-neutral">MODE: CHECKING</span>
+          </div>
+          <div id="latestReqCard" class="empty">Waiting for request data…</div>
+          <button id="resumeRestEyesBtn" type="button" hidden>Resume patient selection</button>
+          <form id="replyForm">
+            <label for="customReplyInput">Reply to Assist <span lang="hi">उत्तर</span></label>
+            <div class="input-action">
+              <input id="customReplyInput" placeholder="Write a reply" required>
+              <button class="primary" type="submit">Send reply</button>
+            </div>
+          </form>
+          <div class="btn-row" id="quickReplyRow" role="group" aria-label="Preset replies"></div>
+        </section>
+        <section id="history" class="panel" aria-labelledby="historyHeading">
+          <div class="section-head">
+            <h2 id="historyHeading" tabindex="-1">History <span lang="hi">इतिहास</span></h2>
+            <a class="button-link" href="/api/requests.csv" download="argus_care_requests.csv">Export CSV</a>
+          </div>
+          <p id="analyticsLine" class="notice">Waiting for request statistics…</p>
+          <div class="form-grid">
+            <label>Search<input id="reqFilterQ" type="search" placeholder="Request type or ID"></label>
+            <label>Date<input id="reqFilterDate" type="date"></label>
+            <label>Status<select id="reqFilterStatus">
+              <option value="">All statuses</option><option value="PENDING">Pending</option>
+              <option value="ACKNOWLEDGED">Acknowledged</option><option value="RESOLVED">Resolved</option>
+            </select></label>
+          </div>
+          <div id="reqList"><p class="empty">Loading history…</p></div>
+          <details id="demoArchive" hidden>
+            <summary>Previous demo sessions</summary>
+            <div id="demoArchiveList"></div>
+            <button type="button" id="clearDemoHistory">Clear Demo History</button>
+          </details>
+        </section>
+      </section>
+
+      <aside class="system-column" id="operations" aria-labelledby="systemHeading">
+        <h2 id="systemHeading">System</h2>
+        <section class="panel">
+          <h3>Care preferences</h3>
+          <label for="alertPrefSel">Foreground alert sound</label>
+          <select id="alertPrefSel">
+            <option value="OFF">Off</option><option value="EMERGENCY_ONLY">Emergency only</option>
+            <option value="ALL">All requests</option>
+          </select>
+          <p class="notice">Keep Care open for audible alerts.</p>
+        </section>
+        <details class="panel" id="mobilityPanel">
+          <summary><strong>Live Mobility</strong><span id="telemFreshBadge" class="badge warn">WAITING</span></summary>
+          <p class="notice">Simulation telemetry · Read-only</p>
+          <div id="dirArrowBox" class="direction">
+            <span id="dirArrow" aria-hidden="true">■</span><strong id="dirLabel">STOP</strong>
+          </div>
+          <dl class="data-list">
+            <div><dt>Predicted gesture</dt><dd id="predGestVal">—</dd></div>
+            <div><dt>Stable gesture</dt><dd><span id="stableGestVal">—</span> (<span id="confVal">—</span>)</dd></div>
+            <div><dt>Proposed / accepted</dt><dd><span id="propCmdVal">—</span> / <span id="accSimVal">—</span></dd></div>
+            <div><dt>Armed / E-STOP</dt><dd><span id="armedVal">—</span> / <span id="estopVal">—</span></dd></div>
+            <div><dt>Physical output</dt><dd id="physMotVal">STOP (DISABLED)</dd></div>
+            <div><dt>Hand model</dt><dd id="handModelVal">—</dd></div>
+            <div><dt>Rejection</dt><dd id="rejVal">—</dd></div>
+            <div><dt>Updated</dt><dd id="telemTsVal">—</dd></div>
+          </dl>
+        </details>
+        <details class="panel">
+          <summary><strong>Diagnostics</strong></summary>
+          <dl class="data-list">
+            <div><dt>App mode</dt><dd id="modeVal">—</dd></div>
+            <div><dt>Tracking</dt><dd id="trackVal">—</dd></div>
+            <div><dt>Calibration &amp; models</dt><dd id="modelVal">—</dd></div>
+            <div><dt>Hand gesture</dt><dd id="handVal">—</dd></div>
+            <div><dt>Eye / gaze</dt><dd id="gazeVal">—</dd></div>
+            <div><dt>Simulated wheelchair</dt><dd id="simVal">—</dd></div>
+            <div><dt>Safety supervisor</dt><dd id="supStateVal">—</dd></div>
+            <div><dt>Mobility lock</dt><dd id="mobLockVal">—</dd></div>
+            <div><dt>Physical motor</dt><dd id="motorVal">STOP (DISABLED)</dd></div>
+            <div><dt>Camera health</dt><dd id="camHealthVal">—</dd></div>
+            <div><dt>Companion</dt><dd id="companionVal">—</dd></div>
+            <div><dt>FPS / requests</dt><dd id="perfVal">—</dd></div>
+          </dl>
+        </details>
+        <details class="panel" id="watchPanel">
+          <summary><strong>Watch · Experimental</strong><span id="watchOriginBadge" class="badge warn">WAITING</span></summary>
+          <p id="watchSummaryLine" class="notice">Waiting for Watch status…</p>
+          <p class="notice" id="disclaimerBox">Assistive monitoring cues only. Verify patient safety in person.</p>
+        </details>
+        <details class="panel" id="reminderPanel">
+          <summary><strong>Companion reminders</strong><span id="reminderCountBadge" class="badge badge-neutral">—</span></summary>
+          <div id="reminderList" class="notice">Waiting for reminders…</div>
+          <form id="reminderForm">
+            <label for="remTitleInput">Reminder label</label>
+            <input id="remTitleInput" list="reminderKinds" required>
+            <datalist id="reminderKinds"><option value="Water"><option value="Medicine"></datalist>
+            <label for="remIntervalInput">Repeat interval (minutes)</label>
+            <input id="remIntervalInput" type="number" min="5" max="720" value="60" required>
+            <p class="notice">Schedule cues only. Follow the care plan for dosage.</p>
+            <button type="submit">Add reminder</button>
+          </form>
+        </details>
+        <details class="panel" id="demoControls">
+          <summary><strong>Simulation tools</strong><span class="badge warn">SIMULATED</span></summary>
+          <p class="notice">Generate synthetic requests and safety cues for rehearsal.</p>
+          <div class="btn-row" id="simButtons"></div>
+          <div class="btn-row" id="simSafetyButtons"></div>
+          <p class="notice" id="simStatus" role="status"></p>
+        </details>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

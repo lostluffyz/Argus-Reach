@@ -104,6 +104,50 @@
       "license_status": "RESTRICTED_NON_COMMERCIAL_PRIVATE_PROVISIONING",
       "required": false,
       "optional_roles": ["Research candidate / Hybrid Gaze V2"]
+    },
+    {
+      "model_id": "gazenet_v4_pytorch",
+      "name": "ARGUS GazeNet V4 (Optional CPU PyTorch reference)",
+      "version": "v4_experimental",
+      "module": "Experimental gaze communication only",
+      "relative_path": "models/gaze_net/v4/argus_gazenet_v4_best.pt",
+      "sha256": "ce882543aa2658126c1b237ed0bdfb1bad30e053b187754bca2bb8ffa3a19535",
+      "size_bytes": 861015,
+      "provisioning_method": "private_transfer_or_owner_release",
+      "download_url": null,
+      "license": "MPIIFaceGaze-trained research artifact; private provisioning only",
+      "license_status": "RESTRICTED_NON_COMMERCIAL_PRIVATE_PROVISIONING",
+      "required": false
+    },
+    {
+      "model_id": "gazenet_v4_onnx",
+      "name": "ARGUS GazeNet V4 (Optional experimental ONNX backend)",
+      "version": "v4_experimental",
+      "module": "Experimental gaze communication only",
+      "relative_path": "models/gaze_net/v4/argus_gazenet_v4_best.onnx",
+      "sha256": "073708f67a79d1e84fbd02438cf3b701c4cdf519e83d6305a120788f271abfe4",
+      "size_bytes": 285000,
+      "provisioning_method": "private_transfer_or_owner_release",
+      "download_url": null,
+      "license": "MPIIFaceGaze-trained research artifact; private provisioning only",
+      "license_status": "RESTRICTED_NON_COMMERCIAL_PRIVATE_PROVISIONING",
+      "required": false,
+      "bundle_group": "gazenet_v4_onnx"
+    },
+    {
+      "model_id": "gazenet_v4_onnx_external_data",
+      "name": "ARGUS GazeNet V4 (Required sidecar for optional V4 ONNX)",
+      "version": "v4_experimental",
+      "module": "Experimental gaze communication only",
+      "relative_path": "models/gaze_net/v4/argus_gazenet_v4_best.onnx.data",
+      "sha256": "f0404f6407a9b32f643824b4046926e3caa1a11082d0950921b886f9b66a62fc",
+      "size_bytes": 824736,
+      "provisioning_method": "private_transfer_or_owner_release",
+      "download_url": null,
+      "license": "MPIIFaceGaze-trained research artifact; private provisioning only",
+      "license_status": "RESTRICTED_NON_COMMERCIAL_PRIVATE_PROVISIONING",
+      "required": false,
+      "bundle_group": "gazenet_v4_onnx"
     }
   ]
 }

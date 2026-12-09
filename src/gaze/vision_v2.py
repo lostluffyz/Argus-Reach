@@ -11,6 +11,8 @@ import numpy as np
 from src.eye.base import EyeState
 from src.eye.features import EyeGeometryFeatures
 from src.eye.mediapipe_face_landmarker import FaceLandmarkResult
+from src.gaze.calibration_registry import CalibrationRegistry
+from src.gaze.v4_release import V4_BACKENDS, V4_PREPROCESSING
 from src.gaze.base import GazeDirection
 from src.gaze.calibration import DEFAULT_GAZE_CALIBRATION_PATH
 from src.gaze.inference import GazeInferenceConfig, GazeInferenceEngine, GazeInferenceResult
@@ -59,6 +61,8 @@ class VisionV2Config:
     max_head_yaw_rad: float = 0.42
     max_head_pitch_rad: float = 0.35
     min_sharpness_laplacian: float = 12.0
+    camera_signature: Optional[str] = None
+    screen_geometry: Optional[str] = None
 
 
 def evaluate_gaze_signal_quality(
@@ -165,6 +169,8 @@ class ARGUSVisionV2Engine:
     def initialize(self) -> Dict[str, bool]:
         """Initialize configured gaze backends and load backend-specific screen calibrations."""
         status: Dict[str, bool] = {}
+        self._engines.clear()
+        self._calibrators.clear()
         requested = [self.config.primary_backend] + [
             b for b in self.config.secondary_backends if b != self.config.primary_backend
         ]
@@ -181,11 +187,15 @@ class ARGUSVisionV2Engine:
             )
             ok = eng.initialize()
             self._engines[bname] = eng
-            # Load strictly separate calibration keyed by backend name
-            cpath = screen_calibration_path_for_backend(bname, self.config.calibration_dir)
-            cal_meta = load_screen_calibration(
-                cpath, require_current_schema=True, expected_backend=bname
-            )
+            if bname in V4_BACKENDS:
+                signature = self.config.camera_signature or ""
+                cal_meta = CalibrationRegistry(self.config.calibration_dir / "registry").load_profile(
+                    gaze_backend=bname, camera_signature=signature, checkpoint_sha256=eng.checkpoint_sha256,
+                    screen_geometry=self.config.screen_geometry, preprocessing_version=V4_PREPROCESSING,
+                ) if ok and "_device_" in signature and self.config.screen_geometry else None
+            else:
+                cpath = screen_calibration_path_for_backend(bname, self.config.calibration_dir)
+                cal_meta = load_screen_calibration(cpath, require_current_schema=True, expected_backend=bname)
             if cal_meta is not None:
                 self._calibrators[bname] = cal_meta
             status[bname] = ok and (eng.active_backend == bname)

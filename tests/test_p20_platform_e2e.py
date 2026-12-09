@@ -31,7 +31,7 @@ class TestP20PlatformE2E(unittest.TestCase):
     def test_system_health_and_complete_demonstration_scenarios(self) -> None:
         h = collect_system_health()
         self.assertIn("STOP", h["physical_motor_output"])
-        self.assertEqual(h["active_models"]["gaze_primary"], "gazenet_ds_cnn_onnx")
+        self.assertEqual(h["active_models"]["gaze_primary"], "gazenet_v4_onnx")
         self.assertEqual(h["simulator_arming_state"], "DISARMED")
 
         demo = run_complete_demonstration()

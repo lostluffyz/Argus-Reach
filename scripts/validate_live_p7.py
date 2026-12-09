@@ -3,7 +3,6 @@
 import argparse
 import json
 from pathlib import Path
-import resource
 import sys
 import time
 from typing import Any, Dict, List
@@ -13,6 +12,8 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from src import _resource_compat as resource
 
 from src.camera import CameraFrame, CameraStatus, OpenCVCamera
 from src.control import WheelchairCommand

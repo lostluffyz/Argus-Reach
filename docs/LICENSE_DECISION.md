@@ -12,7 +12,7 @@
 2. **MPIIFaceGaze-Trained GazeNet Weights (`argus_gazenet_best.onnx`, `.pt`):**
    - MPIIFaceGaze is governed by **CC BY-NC-SA 4.0** (non-commercial research only + ShareAlike).
    - **Conflict Risk:** Bundling `MPIIFaceGaze`-derived weights directly inside an MIT or Apache-2.0 Git tree creates license ambiguity (`NonCommercial` + `ShareAlike` obligations vs permissive OSI definitions).
-   - **Resolution Implemented in P22:** Keep all neural weights **out of the public Git tree**, enforce provenance + hashes via [models/MODEL_MANIFEST.json](file:///home/dipesh/Documents/Dipesh/NRL_Project/models/MODEL_MANIFEST.json), and provision them out-of-band (`scripts/setup_models.py --export-bundle` / `--from-archive`).
+   - **Resolution Implemented in P22:** Keep all neural weights **out of the public Git tree**, enforce provenance + hashes via [models/MODEL_MANIFEST.json](https://github.com/lostluffyz/Argus-Reach/blob/main/models/MODEL_MANIFEST.json), and provision them out-of-band (`scripts/setup_models.py --export-bundle` / `--from-archive`).
 3. **Single-Participant Hand V2 Checkpoint (`hand_mlp_v2_selected.pt`):**
    - Trained on single-participant (`p001`) landmarks (`data/raw/hand_landmarks/p001/`). Kept out of public Git until owner/participant consent for public weight release (or multi-participant retraining) is explicitly confirmed.
 

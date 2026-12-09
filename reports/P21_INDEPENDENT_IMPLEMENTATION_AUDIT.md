@@ -1,6 +1,6 @@
 # P21 Independent Implementation Audit Report
 
-**Workspace:** `/home/dipesh/Documents/Dipesh/NRL_Project`  
+**Workspace:** `.`  
 **Audit Scope:** Verification of P15–P20 runtime integration, UI accessibility, Watch evaluation, Companion/MQTT wiring, and deployment profiles.
 
 ---

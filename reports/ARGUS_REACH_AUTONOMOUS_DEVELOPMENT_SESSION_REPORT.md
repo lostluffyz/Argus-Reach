@@ -1,7 +1,7 @@
 # ARGUS Reach Autonomous Development Session Report
 
 **Date:** `2026-12-08T17:10+05:30`
-**Project Root:** `/home/dipesh/Documents/Dipesh/NRL_Project`
+**Project Root:** `.`
 **Safety Status:** Physical motor output strictly **`STOP`** throughout the entire session (`DryRunMotorDriver`, `SerialESP32MotorDriver(hardware_enabled=False)`).
 
 ---
@@ -68,7 +68,7 @@ Completed recovery and end-to-end engineering progression across **P15-R -> P15 
 ## H. Demonstration Commands
 
 ```bash
-cd /home/dipesh/Documents/Dipesh/NRL_Project
+cd .
 bash scripts/launch_argus.sh                 # Master menu (1-9)
 bash scripts/launch_argus.sh demo            # Guided 5-scenario walkthrough
 bash scripts/launch_argus.sh health          # Real system health diagnostics

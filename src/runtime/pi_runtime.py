@@ -26,7 +26,9 @@ from src.fusion.state_machine import (
     StateMachineConfig,
 )
 from src.gaze.calibration import DEFAULT_GAZE_CALIBRATION_PATH
-from src.gaze.inference import GazeInferenceConfig, GazeInferenceEngine, GazeInferenceResult
+from src.gaze.calibration_registry import CalibrationRegistry
+from src.gaze.v4_release import V4_BACKENDS, V4_PREPROCESSING
+from src.gaze.inference import GazeInferenceConfig, GazeInferenceEngine, GazeInferenceResult, extract_screen_feature_vector
 from src.gaze.screen_calibration import GazeCursorSmoother
 from src.hand.base import HandPrediction
 from src.hardware.base import DryRunMotorDriver, MotorDriver
@@ -148,7 +150,8 @@ class PiDeploymentConfig:
     """Bounded resource & safety configuration for Raspberry Pi 4B deployment."""
 
     deployment_mode: str = "multimodal_split"  # "multimodal_split", "hand_only", "communication_only"
-    camera_index: int = 0
+    camera_index: Optional[int] = 0
+    camera_device: Optional[str] = None
     camera_width: int = 640
     camera_height: int = 480
     camera_target_fps: int = 30
@@ -196,7 +199,8 @@ class PiDeploymentConfig:
         ckpt_raw = models.get("gazenet_checkpoint_path")
         return cls(
             deployment_mode=str(raw.get("deployment_mode", "multimodal_split")),
-            camera_index=int(cam.get("device_index", 0)),
+            camera_index=int(cam["device_index"]) if cam.get("device_index") is not None else None,
+            camera_device=cam.get("device_path"),
             camera_width=int(cam.get("width", 640)),
             camera_height=int(cam.get("height", 480)),
             camera_target_fps=int(cam.get("target_fps", 30)),
@@ -340,9 +344,12 @@ class PiLightweightRuntime:
                 checkpoint_path=self.config.gazenet_checkpoint_path,
                 gaze_calibration_path=self.config.gaze_calibration_path,
                 allow_geometric_fallback=self.config.allow_geometric_fallback,
+                cpu_threads=self.config.cpu_threads,
             )
         )
-        self.gaze_engine.initialize()
+        self.gaze_initialized = self.gaze_engine.initialize()
+        self._v4_screen_calibrator = None
+        self._v4_context: Optional[tuple[str, str]] = None
         self.cursor_smoother = GazeCursorSmoother()
 
         self._store: Optional[LocalIoTStateStore] = None
@@ -370,7 +377,10 @@ class PiLightweightRuntime:
             iot_store=self._store,
             dashboard_url=None if self._store is not None else dash_url,
             enable_tts=self.config.enable_tts,
+            layout_mode="focus4" if self.config.gaze_backend in V4_BACKENDS else "legacy",
         )
+        if self.config.gaze_backend in V4_BACKENDS:
+            self.patient_ui.set_gaze_selection_allowed(False, "V4 needs a matching Focus4 calibration from Assist")
 
         self._hand_infer_fn = hand_infer_fn
         self._face_infer_fn = face_infer_fn
@@ -388,6 +398,32 @@ class PiLightweightRuntime:
         self._effective_eye_hz = float(self.config.eye_infer_hz)
         self._thermal_throttled = False
         self.metric_history: Deque[PiRuntimeStepMetrics] = deque(maxlen=self.config.max_metric_history)
+
+    def configure_gaze_context(self, camera_signature: str, screen_geometry: str) -> bool:
+        """Allow V4 dwell only for an independently approved matching Focus4 profile."""
+        if self.gaze_engine.active_backend not in V4_BACKENDS:
+            return False
+        context = (camera_signature, screen_geometry)
+        if self._v4_context == context:
+            return self._v4_screen_calibrator is not None
+        self._v4_context = context
+        profile = CalibrationRegistry().load_profile(
+            gaze_backend=self.gaze_engine.active_backend,
+            camera_signature=camera_signature,
+            checkpoint_sha256=self.gaze_engine.checkpoint_sha256,
+            screen_geometry=screen_geometry,
+            preprocessing_version=V4_PREPROCESSING,
+        ) if "_device_" in camera_signature else None
+        ready = bool(
+            profile
+            and profile["recommended_mode"] == "CONTINUOUS_CURSOR"
+            and (profile.get("layout_approvals") or {}).get("focus4_approved")
+        )
+        self._v4_screen_calibrator = profile["calibrator"] if ready else None
+        self.cursor_smoother.reset()
+        self.patient_ui.step_cursor(None, tracking_state="TRACKING_LOST", dt_s=0.0)
+        self.patient_ui.set_gaze_selection_allowed(ready, "V4 needs a matching continuous Focus4 calibration from Assist")
+        return ready
 
     def warmup_models(self) -> Dict[str, Any]:
         """Run bounded warm-up pass across active gaze engine to stabilize first-frame latency."""
@@ -456,7 +492,13 @@ class PiLightweightRuntime:
         self._last_gaze_result = gaze_res
 
         raw_xy: Optional[tuple[float, float]] = None
-        if gaze_res.valid and gaze_res.yaw_rad is not None and gaze_res.pitch_rad is not None:
+        if self.gaze_engine.active_backend in V4_BACKENDS:
+            features = extract_screen_feature_vector(face_res, gaze_res)
+            cal = self._v4_screen_calibrator
+            if cal is not None and features is not None and len(features) == cal.input_dim:
+                x, y = cal.predict(features[None, :])[0]
+                raw_xy = float(x), float(y)
+        elif gaze_res.valid and gaze_res.yaw_rad is not None and gaze_res.pitch_rad is not None:
             # Map canonical [yaw, pitch] radians into normalized [0, 1] UI space smoothly (unmirrored cam)
             norm_x = max(0.0, min(1.0, 0.5 + float(gaze_res.yaw_rad) / 0.16))
             norm_y = max(0.0, min(1.0, 0.5 - float(gaze_res.pitch_rad) / 0.14))
@@ -492,6 +534,9 @@ class PiLightweightRuntime:
             ran_eye = self._run_eye_if_due(frame, t_now)
         else:
             self._last_hand_pred = None
+            if self._cursor_state != "TRACKING_LOST":
+                self.cursor_smoother.reset()
+                self.blink_detector = TimestampBlinkDetector()
             self._cursor_xy = None
             self._cursor_state = "TRACKING_LOST"
             self.patient_ui.step_cursor(None, tracking_state="TRACKING_LOST", dt_s=0.05)
@@ -503,6 +548,11 @@ class PiLightweightRuntime:
                     "device_id": "pi4_runtime",
                     "seq": self._frame_count,
                     "actual_motor_command": "STOP",
+                    "gaze_backend": self.gaze_engine.active_backend,
+                    "gaze_model_ok": self.gaze_initialized,
+                    "calibration_quality": ("FRESH_CONTINUOUS" if self._v4_screen_calibrator is not None
+                                            else "CALIBRATION_REQUIRED") if self.config.gaze_backend in V4_BACKENDS else "UNKNOWN",
+                    "tracking_available": self._cursor_state == "ACTIVE",
                 },
                 now_s=t_now,
             )

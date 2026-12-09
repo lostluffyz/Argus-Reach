@@ -46,7 +46,10 @@ class TestP12ModelRegistryAndCalibration(unittest.TestCase):
     def test_versioned_model_registry_strict_selection_and_rollback(self) -> None:
         reg = GazeModelRegistry()
         audit = reg.audit_all()
-        self.assertEqual(audit["total_models"], 7)
+        self.assertEqual(audit["total_models"], 9)
+        for v4 in ("gazenet_v4_onnx", "gazenet_v4_pytorch"):
+            self.assertIn(v4, audit["models"])
+            self.assertEqual(reg.get(v4).deployment_status, "EXPERIMENTAL_NOT_PROMOTED")
         self.assertIn("gazenet_ds_cnn_stage_b", audit["models"])
         self.assertTrue(audit["models"]["gazenet_ds_cnn_stage_b"]["valid"])
         self.assertEqual(audit["models"]["gazenet_ds_cnn_full"]["status"], "READY_IMPORTED")

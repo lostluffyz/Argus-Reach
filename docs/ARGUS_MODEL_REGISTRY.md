@@ -1,7 +1,7 @@
 # NRL_ARGUS Versioned Gaze Model Registry
 
-Registry file: [configs/gaze_model_registry.json](file:///home/dipesh/Documents/Dipesh/NRL_Project/configs/gaze_model_registry.json)  
-Implementation: [src/gaze/model_registry.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/gaze/model_registry.py)
+Registry file: [configs/gaze_model_registry.json](https://github.com/lostluffyz/Argus-Reach/blob/main/configs/gaze_model_registry.json)  
+Implementation: [src/gaze/model_registry.py](https://github.com/lostluffyz/Argus-Reach/blob/main/src/gaze/model_registry.py)
 
 ## Registered Backends & Provenance
 

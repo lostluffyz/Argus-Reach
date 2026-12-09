@@ -199,7 +199,7 @@ class P21IntegrationAndReadinessTests(unittest.TestCase):
         self.assertFalse(readiness["auto_arm_mobility"])
         self.assertTrue(readiness["hand_v2_ready"])
         self.assertTrue(readiness["dscnn_onnx_ready"])
-        self.assertEqual(len(LAUNCHER_CARDS), 9)
+        self.assertTrue({"patient", "eye_lab", "eye_lab_v4"} <= {card.card_id for card in LAUNCHER_CARDS})
         self.assertTrue(all(readiness["card_scripts_ok"].values()))
         self.assertIn("scripts/run_argus.py", " ".join(resolve_card_argv("assist")))
 
@@ -212,8 +212,9 @@ class P21IntegrationAndReadinessTests(unittest.TestCase):
         ok_drive, reason_drive = mgr.check_launch_allowed("drive")
         self.assertFalse(ok_drive)
         self.assertIn("Webcam in use", reason_drive)
-        ok_care, _ = mgr.check_launch_allowed("care")
-        self.assertTrue(ok_care)
+        ok_care, reason_care = mgr.check_launch_allowed("care")
+        self.assertFalse(ok_care)
+        self.assertIn("Care already runs", reason_care)
 
     def test_realtime_endurance_bounded_smoke_and_watch_security(self) -> None:
         res = run_realtime_endurance(duration_s=4.5, sample_interval_s=2.0, tick_hz=20.0)
@@ -270,7 +271,7 @@ class P21IntegrationAndReadinessTests(unittest.TestCase):
                 mode="communication",
                 config=Path("configs/pi4_deployment.json"),
                 communication_only=False,
-                layout="focus4",
+                layout=None,
                 theme="dark",
                 pip=False,
                 scan_seconds=4.5,
@@ -290,7 +291,7 @@ class P21IntegrationAndReadinessTests(unittest.TestCase):
                 tls_cert=None,
                 tls_key=None,
                 db_path=Path(td) / "argus_p21.db",
-                gaze_backend="geometric",
+                gaze_backend=None,
                 gazenet_checkpoint=None,
                 allow_geometric_fallback=False,
                 threads=None,
@@ -311,8 +312,8 @@ class P21IntegrationAndReadinessTests(unittest.TestCase):
             )
             rc = run_argus(ns)
             self.assertEqual(rc, 0)
-            self.assertEqual(ns.layout, "paginated9")
-            self.assertEqual(ns.gaze_backend, "gazenet_ds_cnn_onnx")
+            self.assertEqual(ns.layout, "reach3")
+            self.assertEqual(ns.gaze_backend, "gazenet_v4_onnx")
             self.assertTrue(ns.db_path.is_file())
 
 

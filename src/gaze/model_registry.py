@@ -359,6 +359,23 @@ class GazeModelRegistry:
                 "error": f"SHA-256 mismatch: expected {entry.checkpoint_hash}, got {actual_hash}",
             }
 
+        from src.gaze.v4_release import V4_BACKENDS
+
+        if entry.runtime_backend in V4_BACKENDS:
+            from src.gaze.inference import GazeInferenceConfig, GazeInferenceEngine
+
+            engine = GazeInferenceEngine(GazeInferenceConfig(
+                backend=entry.runtime_backend, checkpoint_path=ckpt, allow_geometric_fallback=False,
+            ))
+            ready = engine.initialize()
+            return {
+                "model_id": model_id,
+                "valid": ready,
+                "status": entry.deployment_status if ready else "INVALID",
+                "checkpoint_hash": engine.checkpoint_sha256 if ready else actual_hash,
+                "error": engine.last_error,
+            }
+
         if entry.backend_type == "pytorch":
             rep = validate_pytorch_gazenet_checkpoint(ckpt)
             if not rep.valid:

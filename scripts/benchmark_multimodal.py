@@ -4,7 +4,6 @@ import argparse
 from dataclasses import dataclass
 import json
 from pathlib import Path
-import resource
 import sys
 import time
 from typing import Any, Dict, List
@@ -14,6 +13,8 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from src import _resource_compat as resource
 
 from scripts.benchmark_camera import _latency_summary, _read_process_memory_mb
 from scripts.run_multimodal import resolve_dry_run_motor_packet

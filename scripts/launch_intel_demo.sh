@@ -9,6 +9,10 @@ hand_model=models/hand_v2/hand_mlp_v2_selected.pt
 face_task=models/eye/face_landmarker.task
 hand_task=models/hand/hand_landmarker.task
 gaze_args=(--gaze-backend gazenet_ds_cnn_onnx --threads 2 --calib-points 16)
+camera_args=()
+if [[ -n "${ARGUS_CAMERA_DEVICE:-}" ]]; then
+    camera_args=(--camera-device "$ARGUS_CAMERA_DEVICE")
+fi
 
 if [[ ! -x "$python" ]] || ! command -v flock >/dev/null; then
     printf '%s\n' 'The project .venv and Linux flock are required.' >&2
@@ -99,17 +103,17 @@ MENU
                 fi
                 tls_args=(--tls-cert "$ARGUS_DEMO_TLS_CERT" --tls-key "$ARGUS_DEMO_TLS_KEY")
             fi
-            run_demo scripts/run_argus.py "${gaze_args[@]}" --intel-demo --communication-only \
+            run_demo scripts/run_argus.py "${gaze_args[@]}" "${camera_args[@]}" --intel-demo --communication-only \
                 --layout focus4 --fullscreen --lan --prompt-auth-token \
                 --db-path "$demo_dir/requests.db" "${tls_args[@]}"
             ;;
         2)
             require_display && require_files "$hand_model" "$hand_task" || continue
-            run_demo scripts/run_hand_simulator_live.py --mode ai --checkpoint "$hand_model"
+            run_demo scripts/run_hand_simulator_live.py "${camera_args[@]}" --mode ai --checkpoint "$hand_model"
             ;;
         3)
             require_display && require_files "$gaze_model" "$face_task" || continue
-            run_demo scripts/run_eye_diagnostic.py "${gaze_args[@]}" --require-camera --layout diagnostic --fullscreen
+            run_demo scripts/run_eye_diagnostic.py "${gaze_args[@]}" "${camera_args[@]}" --require-camera --layout diagnostic --fullscreen
             ;;
         4)
             require_files "$gaze_model" "$hand_model" "$face_task" "$hand_task" || continue

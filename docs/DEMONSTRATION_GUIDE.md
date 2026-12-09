@@ -7,7 +7,7 @@
 
 ## 1. Quick Launch Commands
 
-From `/home/dipesh/Documents/Dipesh/NRL_Project` (`source .venv/bin/activate`):
+From `.` (`source .venv/bin/activate`):
 
 ```bash
 # 1. Unified Desktop App (Webcam + Integrated Localhost Dashboard at http://127.0.0.1:8765)

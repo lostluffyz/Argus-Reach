@@ -28,6 +28,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--token-file", type=Path, default=None, help="Optional JSON/text file containing LAN auth token")
     parser.add_argument("--tls-cert", type=Path, default=None, help="Optional TLS certificate PEM for HTTPS")
     parser.add_argument("--tls-key", type=Path, default=None, help="Optional TLS private key PEM for HTTPS")
+    parser.add_argument("--session-mode", choices=("demo", "persistent"), default=None)
+    parser.add_argument("--seed-demo-requests", action="store_true", help="Create three labelled simulated requests")
     parser.add_argument("--db-path", type=Path, default=Path("reports/caregiver_requests.db"), help="SQLite DB path")
     parser.add_argument("--simulate-demo", action="store_true", help="Publish simulated local heartbeats")
     return parser.parse_args()
@@ -49,7 +51,12 @@ def _resolve_auth_token(args: argparse.Namespace) -> str | None:
 def main() -> int:
     args = parse_args()
     bind_host = args.host or ("0.0.0.0" if args.lan else "127.0.0.1")
-    store = LocalIoTStateStore(db_path=args.db_path)
+    session_mode = args.session_mode or ("demo" if args.simulate_demo else "persistent")
+    if args.seed_demo_requests and session_mode != "demo":
+        raise SystemExit("--seed-demo-requests requires --session-mode demo")
+    store = LocalIoTStateStore(db_path=args.db_path, session_mode=session_mode)
+    if args.seed_demo_requests:
+        store.seed_demo_requests()
     server = CaregiverDashboardServer(
         host=bind_host,
         port=args.port,
@@ -102,6 +109,7 @@ def main() -> int:
     finally:
         stop_evt.set()
         server.stop()
+        store.close_demo_session()
     return 0
 
 

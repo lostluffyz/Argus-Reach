@@ -44,6 +44,7 @@ PUBLIC_ALLOWED_TREES: tuple[str, ...] = (
     "tests",
     "configs",
     "assets/pictograms",
+    "assets/brand",
     "docs",
     "notebooks",
 )
@@ -62,6 +63,12 @@ SKIP_FILE_SUFFIXES: tuple[str, ...] = (
     ".pt",
     ".pth",
     ".onnx",
+    ".safetensors",
+    ".zip",
+    ".tgz",
+    ".tar",
+    ".7z",
+    ".rar",
     ".task",
     ".npz",
     ".pem",
@@ -75,7 +82,9 @@ def _is_clean_tree_file(p: Path) -> bool:
         return False
     if p.suffix.lower() in SKIP_FILE_SUFFIXES:
         return False
-    if p.name in (".env", "dependency-report.json"):
+    if p.name.lower().endswith((".onnx.data", ".onnx_data", ".tar.gz")):
+        return False
+    if p.name in (".env", "dependency-report.json") or "imports" in parts:
         return False
     return True
 

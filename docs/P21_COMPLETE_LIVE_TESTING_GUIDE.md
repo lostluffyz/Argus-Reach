@@ -10,7 +10,7 @@
 
 ## 1. Quick Verification Commands (Pre-Session Smoke)
 
-Run these from `/home/dipesh/Documents/Dipesh/NRL_Project` inside `.venv`:
+Run these from `.` inside `.venv`:
 
 ```bash
 .venv/bin/python -m compileall -q src scripts tests main.py

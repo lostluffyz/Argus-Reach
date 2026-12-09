@@ -1,0 +1,8 @@
+{
+  "duration_s": 3.009,
+  "camera_fps": 29.96,
+  "async_gaze_inference_hz": 33.23,
+  "decoupled_ui_render_fps": 58.82,
+  "ui_frame_median_ms": 1.388,
+  "ui_frame_p95_ms": 1.804
+}

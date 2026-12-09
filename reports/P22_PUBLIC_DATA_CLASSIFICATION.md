@@ -1,6 +1,6 @@
 # P22 Public Repository Data Classification — NRL_ARGUS
 
-Every directory and artifact category in `/home/dipesh/Documents/Dipesh/NRL_Project` is classified below for public GitHub (`NRL-ARGUS`) staging.
+Every directory and artifact category in `.` is classified below for public GitHub (`NRL-ARGUS`) staging.
 
 | Path / Pattern | Classification | Included in Public Git? | Provisioning / Handling Strategy |
 | :--- | :--- | :---: | :--- |

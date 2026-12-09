@@ -1,0 +1,112 @@
+{
+  "v4_onnx_thread_sweep": {
+    "threads_1": {
+      "n": 120,
+      "mean_ms": 1.3444,
+      "median_ms": 1.2644,
+      "p95_ms": 1.7619,
+      "p99_ms": 1.8828
+    },
+    "threads_2": {
+      "n": 120,
+      "mean_ms": 1.155,
+      "median_ms": 1.0838,
+      "p95_ms": 1.5081,
+      "p99_ms": 1.6833
+    },
+    "threads_4": {
+      "n": 120,
+      "mean_ms": 1.0685,
+      "median_ms": 0.9621,
+      "p95_ms": 1.6299,
+      "p99_ms": 1.9272
+    }
+  },
+  "hand_v2": {
+    "feature_104d": {
+      "n": 200,
+      "mean_ms": 0.7376,
+      "median_ms": 0.6865,
+      "p95_ms": 0.9687,
+      "p99_ms": 1.2153
+    },
+    "model_only": {
+      "n": 200,
+      "mean_ms": 0.1485,
+      "median_ms": 0.1181,
+      "p95_ms": 0.3065,
+      "p99_ms": 0.4256
+    },
+    "classify_full": {
+      "n": 200,
+      "mean_ms": 0.0166,
+      "median_ms": 0.0133,
+      "p95_ms": 0.0307,
+      "p99_ms": 0.0531
+    }
+  },
+  "mediapipe_and_filters": {
+    "face_landmarker_640x480": {
+      "n": 40,
+      "mean_ms": 16.6359,
+      "median_ms": 16.2669,
+      "p95_ms": 18.3374,
+      "p99_ms": 22.3982
+    },
+    "hand_landmarker_640x480": {
+      "n": 40,
+      "mean_ms": 24.4346,
+      "median_ms": 23.9583,
+      "p95_ms": 27.5254,
+      "p99_ms": 31.4304
+    },
+    "gaze_temporal_filters": {
+      "n": 200,
+      "mean_ms": 0.0208,
+      "median_ms": 0.0178,
+      "p95_ms": 0.0307,
+      "p99_ms": 0.0496
+    },
+    "hand_motion_v4_filter": {
+      "n": 200,
+      "mean_ms": 0.5033,
+      "median_ms": 0.3239,
+      "p95_ms": 1.8318,
+      "p99_ms": 2.8583
+    }
+  },
+  "ui_and_sim": {
+    "patient_ui_1200x900": {
+      "n": 60,
+      "mean_ms": 2.0988,
+      "median_ms": 1.1159,
+      "p95_ms": 1.6332,
+      "p99_ms": 24.2516
+    },
+    "patient_ui_800x480": {
+      "n": 60,
+      "mean_ms": 1.3264,
+      "median_ms": 0.6846,
+      "p95_ms": 1.0454,
+      "p99_ms": 15.6485
+    },
+    "simulator_physics_step": {
+      "n": 60,
+      "mean_ms": 0.0987,
+      "median_ms": 0.0878,
+      "p95_ms": 0.1458,
+      "p99_ms": 0.2136
+    },
+    "simulator_render_1024x640": {
+      "n": 60,
+      "mean_ms": 12.3446,
+      "median_ms": 12.1454,
+      "p95_ms": 12.7346,
+      "p99_ms": 16.4557
+    }
+  },
+  "live_camera": {
+    "skipped": true
+  },
+  "process_rss_mb": 420.02
+}

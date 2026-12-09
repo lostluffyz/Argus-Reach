@@ -77,7 +77,7 @@ Models are excluded from Git binary history and verified by SHA-256 via `models/
 
 ## 9. Verified Performance Metrics & Honest Limitations
 
-- **Full Automated Suite (P21.1/P22 on Arch Linux Ryzen 5 5500U with provisioned local models):** **`211 / 211` tests passed** in **`~114.260s`** (`0` failures, `0` errors, `0` skipped).
+- **Full Automated Suite (P23.1/P24 on Arch Linux Ryzen 5 5500U with provisioned local models):** **`232 / 232` tests passed** in **`122.073s`** (`0` failures, `0` errors, `0` skipped).
 - **Clean Public Staging Suite (no private data or unapproved weights):** Verified cleanly via `.github/workflows/ci.yml` + `reports/P22_CLEAN_RELEASE_VALIDATION.md`.
 - **Laptop CPU Microbenchmarks (Ryzen 5 5500U `x86_64`, `threads=2`, model-level inference — NOT full end-to-end live human FPS):**
   - `gazenet_ds_cnn_onnx` warm mean inference: **`1.6389 ms`** (model-level CPU measurement; MPIIFaceGaze independent test angular error `5.1002°`).
@@ -135,7 +135,7 @@ pip install onnxruntime pillow
 
 ## 13. Installation on Raspberry Pi OS 64-bit (`aarch64`)
 
-Complete step-by-step instructions: [docs/RASPBERRY_PI_INSTALLATION.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/RASPBERRY_PI_INSTALLATION.md).
+Complete step-by-step instructions: [docs/RASPBERRY_PI_INSTALLATION.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/RASPBERRY_PI_INSTALLATION.md).
 
 ```bash
 git clone https://github.com/<YOUR_GITHUB_USERNAME>/NRL-ARGUS.git
@@ -166,43 +166,40 @@ python scripts/setup_models.py --from-archive /path/to/argus_private_models.tar.
 
 ---
 
-## 16. Verified Module Launch Commands
+## 16. Primary Launch Commands (Daily Use)
 
-Exact CLI reference: [docs/COMMAND_REFERENCE.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/COMMAND_REFERENCE.md).
+```bash
+cd .
 
-- **Eye Communication (`ARGUS Assist`):**
-  ```bash
-  bash scripts/launch_argus.sh assist
-  ```
-- **Caregiver IoT (`ARGUS Care`):**
-  ```bash
-  bash scripts/launch_argus.sh care --lan --port 8765
-  ```
-- **Hand Gesture Wheelchair Simulation (`ARGUS Drive` — physical STOP):**
-  ```bash
-  bash scripts/launch_argus.sh drive
-  ```
-- **Standalone Eye Lab:**
-  ```bash
-  bash scripts/launch_argus.sh eye-lab
-  ```
-- **ARGUS Companion (`http://127.0.0.1:8765`, zero webcam conflict):**
-  ```bash
-  bash scripts/launch_argus.sh companion --dashboard-url http://127.0.0.1:8765 --tts
-  ```
-- **ARGUS Watch Replay (`SIMULATED`):**
-  ```bash
-  bash scripts/launch_argus.sh watch
-  ```
-- **Master Graphical Launcher:**
-  ```bash
-  bash scripts/launch_argus.sh gui
-  ```
+# 1. Eye-Controlled Patient Communication (GazeNet V4 ONNX, reach3, 16-pt calib, Care IoT + LAN, Logitech C930e)
+bash scripts/launch_argus.sh assist
+
+# 2. Hand-Gesture Wheelchair Simulator (Hand V2 + Motion V4, Logitech C930e, physical motor STOP)
+bash scripts/launch_argus.sh drive
+
+# 3. Optional Graphical Master Launcher
+bash scripts/launch_argus.sh gui
+```
+
+### Advanced / Diagnostic Commands
+
+Exact CLI reference: [docs/COMMAND_REFERENCE.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/COMMAND_REFERENCE.md) and [docs/P24_FINAL_APPLICATION_GUIDE.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/P24_FINAL_APPLICATION_GUIDE.md).
+
+- **Standalone Eye Lab (V4 ONNX / V1 backup):** `bash scripts/launch_argus.sh eye-lab`
+- **Standalone Caregiver Hub:** `bash scripts/launch_argus.sh care --lan --port 8765`
+- **ARGUS Companion / Watch Replay:** `bash scripts/launch_argus.sh companion --dashboard-url http://127.0.0.1:8765 --tts`, `bash scripts/launch_argus.sh watch`
+- **Diagnostics & Checks:** `bash scripts/launch_argus.sh health`, `bash scripts/launch_argus.sh cameras`, `bash scripts/launch_argus.sh models --check`, `bash scripts/launch_argus.sh demo`
 - **Raspberry Pi Diagnostics & CPU Benchmark:**
   ```bash
   python scripts/diagnose_pi_runtime.py --config configs/pi4_deployment.json
   python scripts/benchmark_pi_performance.py --config configs/pi4_deployment.json --iters 20
   ```
+
+---
+
+## Experimental GazeNet V4 and camera selection
+
+The launcher uses V1 DS-CNN ONNX by default. Use the camera selector and choose V4 ONNX or V4 PyTorch for experimental gaze communication. Run `bash scripts/launch_argus.sh cameras` to distinguish capture nodes from metadata nodes. The testing guide includes private provisioning, stable camera paths, calibration and Raspberry Pi steps. [GazeNet V4 testing guide](docs/V4_COMPLETE_TESTING_GUIDE.md)
 
 ---
 
@@ -232,7 +229,7 @@ python scripts/setup_models.py --check --strict
 
 ## 19. Security, Privacy & Safety Constraints
 
-See [SECURITY.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/SECURITY.md):
+See [SECURITY.md](https://github.com/lostluffyz/Argus-Reach/blob/main/SECURITY.md):
 - Never expose unauthenticated `ARGUS Care` to the public internet.
 - Physical wheelchair motors stay **`STOP`** everywhere; gaze cannot drive mobility; remote `/api/motor*` returns `HTTP 403`; raw camera frames and landmarks are never transmitted over Care HTTP or MQTT.
 
@@ -241,12 +238,12 @@ See [SECURITY.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/SECURITY.md):
 ## 20. Model & Dataset Licensing
 
 - **Public Git Policy:** Binary weights (`.pt`, `.onnx`, `.task`, `.npz`), raw participant `p001` files, calibration registries, and `MPIIFaceGaze` assets are excluded from public Git commits.
-- **License Decision & Third-Party Attribution:** See [THIRD_PARTY_NOTICES.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/THIRD_PARTY_NOTICES.md), [docs/DATASET_LICENSES.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/DATASET_LICENSES.md), [docs/MODEL_LICENSES.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/MODEL_LICENSES.md), and [docs/LICENSE_DECISION.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/LICENSE_DECISION.md).
+- **License Decision & Third-Party Attribution:** See [THIRD_PARTY_NOTICES.md](https://github.com/lostluffyz/Argus-Reach/blob/main/THIRD_PARTY_NOTICES.md), [docs/DATASET_LICENSES.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/DATASET_LICENSES.md), [docs/MODEL_LICENSES.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/MODEL_LICENSES.md), and [docs/LICENSE_DECISION.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/LICENSE_DECISION.md).
 
 ---
 
 ## 21. Research Limitations, Contributing & Roadmap
 
 - **Limitations:** Single-participant (`p001`) hand data; vertical webcam gaze noise under poor lighting; no clinical validation or physical Pi 4B/ESP32 field benchmarking yet.
-- **Contributing:** See [CONTRIBUTING.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/CONTRIBUTING.md).
-- **Roadmap:** Owner source license decision -> physical Raspberry Pi 4B `aarch64` setup & benchmark -> live human calibration & smartphone LAN trial -> Google Colab GazeNet V4 GPU evaluation & gated promotion ([docs/GITHUB_PUBLISHING_GUIDE.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/GITHUB_PUBLISHING_GUIDE.md)) -> multi-participant (`p002..p010+`) hand dataset collection.
+- **Contributing:** See [CONTRIBUTING.md](https://github.com/lostluffyz/Argus-Reach/blob/main/CONTRIBUTING.md).
+- **Roadmap:** Owner source license decision -> physical Raspberry Pi 4B `aarch64` setup & benchmark -> live human calibration & smartphone LAN trial -> Google Colab GazeNet V4 GPU evaluation & gated promotion ([docs/GITHUB_PUBLISHING_GUIDE.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/GITHUB_PUBLISHING_GUIDE.md)) -> multi-participant (`p002..p010+`) hand dataset collection.

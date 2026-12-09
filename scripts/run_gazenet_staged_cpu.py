@@ -11,7 +11,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import resource
 import shutil
 import sys
 import time
@@ -22,6 +21,8 @@ import torch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from src import _resource_compat as resource
 
 from scripts.run_gazenet_cpu_experiment import DEFAULT_MPII_ZIP, extract_balanced_subset_from_zip
 from src.gaze.datasets import load_prepared_gaze_npz, preprocess_mpiifacegaze_to_npz

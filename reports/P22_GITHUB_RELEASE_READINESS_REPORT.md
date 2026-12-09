@@ -23,4 +23,4 @@
 
 1. Review `reports/P22_PRE_RELEASE_AUDIT.md`, `reports/P22_PUBLIC_DATA_CLASSIFICATION.md`, and `docs/LICENSE_DECISION.md`.
 2. Add your chosen top-level `LICENSE` file (recommended: **Apache License 2.0** for NRL-ARGUS source/docs/assets, keeping `CC BY-NC-SA 4.0` MPIIFaceGaze weights outside public Git via `setup_models.py`) inside `/tmp/NRL-ARGUS-v0.1.0-alpha-staging/`.
-3. Follow [docs/GITHUB_PUBLISHING_GUIDE.md](file:///home/dipesh/Documents/Dipesh/NRL_Project/docs/GITHUB_PUBLISHING_GUIDE.md) (`git init`, `git commit`, `gh repo create NRL-ARGUS --private --push`, verify repo view cleanly on GitHub, then toggle visibility to public!).
+3. Follow [docs/GITHUB_PUBLISHING_GUIDE.md](https://github.com/lostluffyz/Argus-Reach/blob/main/docs/GITHUB_PUBLISHING_GUIDE.md) (`git init`, `git commit`, `gh repo create NRL-ARGUS --private --push`, verify repo view cleanly on GitHub, then toggle visibility to public!).

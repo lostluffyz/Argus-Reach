@@ -9,9 +9,12 @@ from scripts.run_simulator import (
     format_mobility_blocker_reason,
     render_simulator_canvas,
 )
-from src.camera.display import DisplayViewportTransform, draw_hud_panels
+from src.camera.display import DisplayViewportTransform, draw_hud_panels, fit_canvas_text
+from src.ui import brand
+from src.ui.brand import bgr
 from src.hand.features import HAND_CONNECTIONS
 from src.iot.patient_ui import (
+    REACH_LAYOUTS,
     render_calibration_summary_overlay,
     render_calibration_target_overlay,
     render_patient_communication_screen,
@@ -19,15 +22,20 @@ from src.iot.patient_ui import (
 from src.runtime.app_state import AppMode, CentralApplicationController, StartupHealthReport
 
 NAV_TABS: Tuple[Tuple[AppMode, str, float, float], ...] = (
-    (AppMode.COMMUNICATION, "[F1] ASK (COMMS)", 0.02, 0.33),
-    (AppMode.MOBILITY_SIM, "[F2] DRIVE (SIM)", 0.34, 0.66),
-    (AppMode.DIAGNOSTICS, "[F3] CARE & DIAG", 0.67, 0.98),
+    (AppMode.COMMUNICATION, "Assist  [F1]", 0.02, 0.33),
+    (AppMode.MOBILITY_SIM, "Drive / Sim  [F2]", 0.34, 0.66),
+    (AppMode.DIAGNOSTICS, "Diagnostics  [F3]", 0.67, 0.98),
 )
 
 
-def hit_test_nav_tab(norm_x: float, norm_y: float) -> Optional[AppMode]:
+def _nav_height(height: int) -> int:
+    return max(44, int(round(height * 0.065)))
+
+
+def hit_test_nav_tab(norm_x: float, norm_y: float, *, canvas_height: Optional[int] = None) -> Optional[AppMode]:
     """Return clicked navigation AppMode if (norm_x, norm_y) lies inside top tab bar."""
-    if not (0.0 <= norm_y <= 0.07):
+    bottom = _nav_height(canvas_height) / canvas_height if canvas_height else 0.07
+    if not (0.0 <= norm_y <= bottom):
         return None
     for mode, _, x1, x2 in NAV_TABS:
         if x1 <= norm_x <= x2:
@@ -93,25 +101,26 @@ def _draw_nav_bar(
     communication_only: bool,
     demo_banner: Optional[str] = None,
 ) -> None:
-    bar_h = max(44, int(round(height * 0.065)))
-    cv2.rectangle(canvas, (0, 0), (width, bar_h), (12, 16, 24), -1)
+    bar_h = _nav_height(height)
+    cv2.rectangle(canvas, (0, 0), (width, bar_h), bgr(brand.BLACK), -1)
     for mode, label, x1n, x2n in NAV_TABS:
         x1 = int(round(x1n * width))
         x2 = int(round(x2n * width))
         is_act = mode == active_mode
         disabled = communication_only and mode == AppMode.MOBILITY_SIM
         if disabled:
-            bg, fg, border = (32, 32, 38), (115, 115, 125), (65, 65, 75)
+            bg, fg, border = bgr(brand.GRAPHITE), bgr(brand.MUTED), bgr(brand.LINE)
             txt = f"{label} (LOCKED)"
         elif is_act:
-            bg, fg, border = (18, 105, 165), (255, 255, 255), (0, 225, 255)
+            bg, fg, border = bgr(brand.SELECTED), bgr(brand.TEXT), bgr(brand.PURPLE_LIGHT)
             txt = label
         else:
-            bg, fg, border = (28, 36, 48), (205, 215, 230), (85, 105, 130)
+            bg, fg, border = bgr(brand.BLACK), bgr(brand.MUTED), bgr(brand.LINE)
             txt = label
         cv2.rectangle(canvas, (x1, 4), (x2, bar_h - 4), bg, -1)
-        cv2.rectangle(canvas, (x1, 4), (x2, bar_h - 4), border, 2)
+        cv2.line(canvas, (x1, bar_h - 4), (x2, bar_h - 4), border, 2 if is_act else 1)
         scale = max(0.50, min(0.75, width / 1650.0))
+        txt = fit_canvas_text(txt, x2 - x1 - 12, font_scale=scale, thickness=2)
         (tw, th), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
         cv2.putText(
             canvas,
@@ -160,11 +169,19 @@ def _render_diagnostics_view(
     camera_preview: Optional[np.ndarray],
     hand_handedness: str = "UNKNOWN",
     hand_handedness_conf: float = 0.0,
+    camera_status: str = "",
+    gaze_detail: str = "",
 ) -> np.ndarray:
-    canvas = np.full((height, width, 3), (15, 19, 27), dtype=np.uint8)
+    canvas = np.full((height, width, 3), bgr(brand.GRAPHITE), dtype=np.uint8)
     raw_g_str = f"({raw_gaze_xy[0]:.3f}, {raw_gaze_xy[1]:.3f})" if raw_gaze_xy is not None else "N/A"
     sm_g_str = f"({cursor_xy[0]:.3f}, {cursor_xy[1]:.3f})" if cursor_xy is not None else "N/A"
-    rej_disp = hand_rejected_reason or "accepted"
+    rej_disp = hand_rejected_reason or ("no hand" if hand_label_txt == "NO_HAND" else "accepted")
+    if kb_mobility_active:
+        mobility_input = "KEYBOARD FALLBACK"
+    elif health.camera_available:
+        mobility_input = "HAND AI"
+    else:
+        mobility_input = "NO CAMERA"
 
     sup_snap = ctrl.supervisor.snapshot()
     care_req = ctrl.patient_ui.active_request_type or "None"
@@ -172,42 +189,52 @@ def _render_diagnostics_view(
     care_rep = getattr(ctrl.patient_ui, "latest_reply_message", None) or "none"
 
     items = [
-        ("Live AI, Care & Safety Diagnostic View", (0, 235, 255), 0.76),
+        ("ARGUS Diagnostics", bgr(brand.TEXT), 0.76),
         (f"Source: {'GENUINE LIVE WEBCAM' if health.camera_available else 'SIMULATED / NO CAMERA'} | Mode: {ctrl.app_mode.value}", (140, 255, 175) if health.camera_available else (90, 185, 255), 0.56),
         (f"Eye Tracking: {tracking_state} | Gaze Dir: {gaze_dir_txt} | Input: {input_mode}", (230, 240, 248), 0.54),
         (f"Raw Gaze XY: {raw_g_str} | Smoothed Cursor XY: {sm_g_str}", (215, 235, 255), 0.54),
         (f"Hand Stable: {hand_label_txt} | Raw: {hand_raw_txt} ({hand_conf:.2f}) | Side: {hand_handedness} ({hand_handedness_conf:.2f}) | Gate: {rej_disp}", (220, 245, 215), 0.48),
-        (f"Mobility Input: {'KB_FALLBACK [B]' if kb_mobility_active else 'GENUINE_HAND_AI'} | Sim Cmd: {ctrl.last_sim_state.active_command.value} | Proposed: {ctrl.last_proposed_intent.value} | Safety: {ctrl.state_machine.state.value}", (255, 230, 160), 0.50),
+        (f"Mobility input: {mobility_input} | Accepted: {ctrl.last_sim_state.active_command.value} | Proposed: {ctrl.last_proposed_intent.value} | {ctrl.state_machine.state.value}", bgr(brand.MUTED), 0.50),
         (f"ARGUS Care: Req={care_req} [{care_st}] | Reply={care_rep[:34]} | Sup={sup_snap['state']} (Urgent={sup_snap['active_urgent_count']})", (150, 245, 210), 0.50),
         (f"Backends: HandV2=104D_MLP | Gaze={health.gaze_backend} (Fallback={health.gaze_fallback_active})", (205, 225, 245), 0.54),
         (f"Calibration Quality: {health.calibration_quality} | Dashboard: {health.dashboard_status}", (205, 225, 245), 0.54),
         (f"FPS: {fps:.1f} | Step Latency: {latency_ms:.2f} ms | Peak RSS: {rss_mb:.1f} MB", (200, 225, 245), 0.54),
         (f"PHYSICAL MOTOR OUTPUT: {ctrl.driver.current_command.value} (DISABLED)", (0, 255, 255), 0.68),
     ]
-    y = int(round(height * 0.14))
-    step_y = max(34, int(round(height * 0.068)))
-    for txt, col, scale in items:
-        cv2.putText(canvas, txt, (36, y), cv2.FONT_HERSHEY_SIMPLEX, scale, col, 2 if scale > 0.65 else 1, cv2.LINE_AA)
-        y += step_y
-
-    if camera_preview is not None and camera_preview.size > 0:
-        pw = max(300, int(round(width * 0.34)))
+    if camera_status:
+        items.insert(2, (camera_status, bgr(brand.MUTED), 0.46))
+    if gaze_detail:
+        items.insert(-1, (gaze_detail, bgr(brand.MUTED), 0.46))
+    x = 16
+    y = _nav_height(height) + 24
+    panel_w = width - 32
+    if camera_preview is not None and camera_preview.size > 0 and width >= 760:
+        pw = int(round(width * 0.34))
         ph = int(round(pw * 0.75))
-        pv = cv2.resize(camera_preview, (pw, ph), interpolation=cv2.INTER_LINEAR)
-        px = width - pw - 28
-        py = max(90, int(round(height * 0.14)))
-        if py + ph < height - 55 and px > 20:
-            canvas[py : py + ph, px : px + pw] = pv
-            cv2.rectangle(canvas, (px, py), (px + pw, py + ph), (0, 225, 255), 2)
+        px = width - pw - 16
+        if y + ph < height - 50:
+            panel_w = px - x - 18
+            pv = cv2.resize(camera_preview, (pw, ph), interpolation=cv2.INTER_LINEAR)
+            canvas[y:y + ph, px:px + pw] = pv
+            cv2.rectangle(canvas, (px, y), (px + pw, y + ph), bgr(brand.CONTROL_LINE), 1)
+    step_y = max(20, (height - y - 58) // len(items))
+    for index, (txt, col, scale) in enumerate(items):
+        thickness = 2 if index == 0 else 1
+        if index == 0:
+            y += 8
+        if index == len(items) - 1:
+            cv2.rectangle(canvas, (x, y - 19), (x + panel_w, y + 6), bgr(brand.SELECTED), -1)
+        value = fit_canvas_text(txt, panel_w - 12, font_scale=scale, thickness=thickness)
+        cv2.putText(canvas, value, (x + 5, y), cv2.FONT_HERSHEY_SIMPLEX, scale, col, thickness, cv2.LINE_AA)
+        y += step_y
 
     draw_hud_panels(
         canvas,
         header_lines=[],
         footer_lines=[
-            ("Controls: [C] 9-Pt Calib | [G] Guided 7-Gesture Test | [U] 4/8 Tiles | [M] Mouse/Gaze | [F1/F2/F3] Tabs", (215, 220, 230)),
+            ("[C] Calibrate  [G] Guided test  [U] Tiles  [M] Input  [F1/F2/F3] Tabs", bgr(brand.MUTED)),
         ],
-        badge_text="LIVE_DIAG",
-        badge_color=(40, 110, 170),
+
     )
     return canvas
 
@@ -241,6 +268,9 @@ def render_unified_argus_frame(
     calib_wizard_summary: Optional[Dict[str, Any]] = None,
     guided_hand_prompt: Optional[str] = None,
     viewport_transform: Optional[DisplayViewportTransform] = None,
+    camera_status: str = "",
+    patient_camera_active: bool = False,
+    gaze_detail: str = "",
 ) -> np.ndarray:
     """Render active section (Communication, Mobility Sim, or Diagnostics) + navigation bar."""
     xform = viewport_transform or DisplayViewportTransform(width, height, width, height)
@@ -266,21 +296,10 @@ def render_unified_argus_frame(
             handedness_txt=hand_handedness,
             handedness_confidence=hand_handedness_conf,
             blocker_label=blocker,
+            navigation_inset=_nav_height(height),
+            key_legend="[K] Arm sim  [E] E-STOP  [R] Reset to disarmed  [B] Keyboard fallback  [Q] Exit",
         )
-        # Clear actionable arming/safety banner (EMERGENCY_STOP banner rendered inside render_simulator_canvas)
-        action_banner = None
-        action_col = (25, 110, 175)
-        if st_name == "FAULT":
-            action_banner = "SAFETY FAULT: Show steady hand & Press [R] Clear Fault then [K] to ARM"
-            action_col = (20, 65, 185)
-        elif st_name == "DISARMED":
-            action_banner = "SIMULATOR DISARMED: Press [K] to ARM AI Hand Control | [B] Toggle KB Fallback"
-            action_col = (35, 95, 150)
-        if action_banner:
-            by = int(height * 0.085)
-            cv2.rectangle(canvas, (20, by), (width - 20, by + 30), action_col, -1)
-            cv2.putText(canvas, action_banner, (30, by + 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
-        if guided_hand_prompt:
+        if guided_hand_prompt and st_name != "EMERGENCY_STOP":
             cv2.rectangle(canvas, (20, int(height * 0.145)), (width - 20, int(height * 0.145) + 34), (20, 95, 165), -1)
             cv2.putText(canvas, guided_hand_prompt, (30, int(height * 0.145) + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 2, cv2.LINE_AA)
     elif ctrl.app_mode == AppMode.DIAGNOSTICS:
@@ -305,11 +324,13 @@ def render_unified_argus_frame(
             camera_preview=camera_preview,
             hand_handedness=hand_handedness,
             hand_handedness_conf=hand_handedness_conf,
+            camera_status=camera_status,
+            gaze_detail=gaze_detail,
         )
     else:
         lmode = getattr(ctrl.patient_ui, "layout_mode", "legacy")
         show_pip = bool(getattr(ctrl.patient_ui, "show_pip", False)) or (lmode in ("diagnostic", "legacy"))
-        nav_h = max(44, int(round(height * 0.065))) if lmode != "focus4" else 0
+        nav_h = _nav_height(height) if lmode not in ("focus4", *REACH_LAYOUTS) else 0
         inset_px = nav_h + (26 if (nav_h > 0 and demo_banner) else 0)
         warn_txt: Optional[str] = None
         if not ctrl.patient_ui.allow_gaze_selection and ctrl.patient_ui.gaze_blocked_reason:
@@ -331,6 +352,7 @@ def render_unified_argus_frame(
             show_pip=False,
             top_inset_px=inset_px,
             warning_banner_text=warn_txt,
+            camera_active=patient_camera_active,
         )
 
         # Hide webcam preview and technical diagnostics in focus4 / horizontal2 unless PiP [I] is explicitly enabled
@@ -360,7 +382,7 @@ def render_unified_argus_frame(
             render_calibration_summary_overlay(canvas, calib_wizard_summary)
 
     in_wizard = (ctrl.app_mode == AppMode.COMMUNICATION and (calib_overlay_prompt is not None or calib_wizard_summary is not None))
-    if (not in_wizard) and not (ctrl.app_mode == AppMode.COMMUNICATION and getattr(ctrl.patient_ui, "layout_mode", "legacy") == "focus4"):
+    if (not in_wizard) and not (ctrl.app_mode == AppMode.COMMUNICATION and getattr(ctrl.patient_ui, "layout_mode", "legacy") in ("focus4", *REACH_LAYOUTS)):
         _draw_nav_bar(
             canvas,
             ctrl.app_mode,

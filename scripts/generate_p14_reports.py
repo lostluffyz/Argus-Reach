@@ -6,7 +6,6 @@ import json
 import math
 from pathlib import Path
 import platform
-import resource
 import sys
 import time
 from typing import Any, Dict, List
@@ -17,6 +16,8 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from src import _resource_compat as resource
 
 from scripts.package_pi_deployment import collect_pi_runtime_manifest
 from src.camera import (

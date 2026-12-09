@@ -11,6 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.camera.devices import add_camera_arguments
 from src.camera import (
     CameraSource,
     OpenCVCamera,
@@ -61,7 +62,8 @@ def run_eye_diagnostic(
 
     if camera is None:
         camera = OpenCVCamera(
-            camera_index=args.camera_index,
+            camera_index=getattr(args, "camera_index", None),
+            camera_device=getattr(args, "camera_device", None),
             width=args.width,
             height=args.height,
             target_fps=args.fps,
@@ -305,7 +307,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calib-mode", choices=("5_point", "9_point"), default="5_point")
     parser.add_argument("--samples-per-target", type=int, default=20)
     parser.add_argument("--settle-seconds", type=float, default=1.2)
-    parser.add_argument("--camera-index", type=int, default=0)
+    add_camera_arguments(parser)
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
     parser.add_argument("--fps", type=float, default=30.0)

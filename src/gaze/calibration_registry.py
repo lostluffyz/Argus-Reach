@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -19,10 +20,25 @@ from src.gaze.screen_calibration import (
 )
 
 
-def make_camera_signature(width: int = 640, height: int = 480, fourcc: str = "MJPG") -> str:
-    """Create a canonical filesystem-safe camera resolution/format signature."""
+def make_camera_signature(width: int = 640, height: int = 480, fourcc: str = "MJPG", *, identity: Optional[str] = None) -> str:
+    """Build a resolution/format signature with a stable camera identity when available."""
     fc = "".join(ch for ch in str(fourcc).upper() if ch.isalnum()) or "ANY"
-    return f"{int(width)}x{int(height)}_{fc}"
+    prefix = f"{int(width)}x{int(height)}_{fc}"
+    if identity:
+        return f"{prefix}_device_{hashlib.sha256(identity.encode()).hexdigest()[:24]}"
+    return prefix
+
+
+def capture_signature(camera: Any, width: int, height: int, fourcc: str = "MJPG") -> str:
+    """Use negotiated properties for real hardware and preserve injected-source compatibility."""
+    device = getattr(camera, "device", None)
+    if device is None:
+        return make_camera_signature(width, height, fourcc)
+    return make_camera_signature(
+        camera.actual_width or width, camera.actual_height or height,
+        camera.reported_fourcc if camera.reported_fourcc != "UNKNOWN" else fourcc,
+        identity=device.identity,
+    )
 
 
 class CalibrationRegistry:
@@ -79,6 +95,7 @@ class CalibrationRegistry:
         preprocessing_version: str = "argus_eye_64x96_canthal_v3",
         calibration_v4_metrics: Optional[Dict[str, Any]] = None,
         layout_approvals: Optional[Dict[str, Any]] = None,
+        discrete_four_target: Optional[Dict[str, Any]] = None,
     ) -> Path:
         dest = self.profile_path(
             user_id=user_id,
@@ -110,6 +127,7 @@ class CalibrationRegistry:
             preprocessing_version=preprocessing_version,
             calibration_v4_metrics=calibration_v4_metrics,
             layout_approvals=layout_approvals,
+            discrete_four_target=discrete_four_target,
         )
         # Attach user, camera & checkpoint identity metadata without mutating schema
         payload = json.loads(dest.read_text(encoding="utf-8"))
@@ -151,6 +169,8 @@ class CalibrationRegistry:
             return None
         raw = json.loads(path.read_text(encoding="utf-8"))
         if str(raw.get("camera_signature", camera_signature)) != camera_signature:
+            return None
+        if "_device_" in camera_signature and raw.get("screen_geometry") != screen_geometry:
             return None
         if preprocessing_version and str(raw.get("preprocessing_version", preprocessing_version)) != preprocessing_version:
             return None

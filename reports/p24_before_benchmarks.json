@@ -1,0 +1,128 @@
+{
+  "v4_onnx_thread_sweep": {
+    "threads_1": {
+      "n": 120,
+      "mean_ms": 1.9553,
+      "median_ms": 1.8775,
+      "p95_ms": 2.4472,
+      "p99_ms": 2.7636
+    },
+    "threads_2": {
+      "n": 120,
+      "mean_ms": 1.6369,
+      "median_ms": 1.5476,
+      "p95_ms": 2.0293,
+      "p99_ms": 2.2152
+    },
+    "threads_4": {
+      "n": 120,
+      "mean_ms": 1.3721,
+      "median_ms": 1.3506,
+      "p95_ms": 1.7498,
+      "p99_ms": 1.926
+    }
+  },
+  "hand_v2": {
+    "feature_104d": {
+      "n": 200,
+      "mean_ms": 1.0673,
+      "median_ms": 1.0191,
+      "p95_ms": 1.3251,
+      "p99_ms": 1.4983
+    },
+    "model_only": {
+      "n": 200,
+      "mean_ms": 0.1988,
+      "median_ms": 0.1714,
+      "p95_ms": 0.3279,
+      "p99_ms": 0.4039
+    },
+    "classify_full": {
+      "n": 200,
+      "mean_ms": 0.0221,
+      "median_ms": 0.0196,
+      "p95_ms": 0.033,
+      "p99_ms": 0.0443
+    }
+  },
+  "mediapipe_and_filters": {
+    "face_landmarker_640x480": {
+      "n": 40,
+      "mean_ms": 19.7762,
+      "median_ms": 20.1066,
+      "p95_ms": 22.2947,
+      "p99_ms": 22.7126
+    },
+    "hand_landmarker_640x480": {
+      "n": 40,
+      "mean_ms": 30.9119,
+      "median_ms": 31.8894,
+      "p95_ms": 35.9426,
+      "p99_ms": 38.0413
+    },
+    "gaze_temporal_filters": {
+      "n": 200,
+      "mean_ms": 0.0185,
+      "median_ms": 0.0169,
+      "p95_ms": 0.0256,
+      "p99_ms": 0.0372
+    },
+    "hand_motion_v4_filter": {
+      "n": 200,
+      "mean_ms": 0.4803,
+      "median_ms": 0.3088,
+      "p95_ms": 1.8412,
+      "p99_ms": 2.3047
+    }
+  },
+  "ui_and_sim": {
+    "patient_ui_1200x900": {
+      "n": 60,
+      "mean_ms": 20.4362,
+      "median_ms": 19.8483,
+      "p95_ms": 20.8994,
+      "p99_ms": 31.5832
+    },
+    "patient_ui_800x480": {
+      "n": 60,
+      "mean_ms": 8.9079,
+      "median_ms": 8.3557,
+      "p95_ms": 9.2206,
+      "p99_ms": 21.5791
+    },
+    "simulator_physics_step": {
+      "n": 60,
+      "mean_ms": 0.1023,
+      "median_ms": 0.095,
+      "p95_ms": 0.1403,
+      "p99_ms": 0.1703
+    },
+    "simulator_render_1024x640": {
+      "n": 60,
+      "mean_ms": 11.8009,
+      "median_ms": 11.7117,
+      "p95_ms": 12.1555,
+      "p99_ms": 13.3767
+    }
+  },
+  "live_camera": {
+    "available": true,
+    "device": "/dev/v4l/by-id/usb-Chicony_Electronics_Co._Ltd._HP_TrueVision_HD_Camera_0001-video-index0",
+    "dropped_frames": 0,
+    "capture_latency": {
+      "n": 45,
+      "mean_ms": 99.9921,
+      "median_ms": 100.0036,
+      "p95_ms": 100.2262,
+      "p99_ms": 100.4246
+    },
+    "frame_age": {
+      "n": 45,
+      "mean_ms": 0.0452,
+      "median_ms": 0.0428,
+      "p95_ms": 0.07,
+      "p99_ms": 0.0733
+    }
+  },
+  "process_rss_mb": 425.11
+}

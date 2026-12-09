@@ -35,7 +35,7 @@ The following component specifications for the upcoming miniature metal-chassis 
 
 ## 3. Pi 4B <-> ESP32 UART-over-USB Protocol (`nrl_argus_uart_v1`)
 
-Implemented and verified in [esp32_protocol.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/src/hardware/esp32_protocol.py):
+Implemented and verified in [esp32_protocol.py](https://github.com/lostluffyz/Argus-Reach/blob/main/src/hardware/esp32_protocol.py):
 
 - **Transport:** USB-UART (`/dev/ttyUSB0` or stable udev symlink `/dev/argus_esp32`), **115200 baud**, 8N1, newline-delimited canonical JSON lines.
 - **Fields:**

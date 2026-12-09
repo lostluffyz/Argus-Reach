@@ -1,0 +1,89 @@
+{
+  "c930e_formats": {
+    "640x480_MJPG": {
+      "opened": true,
+      "reported_fourcc": "MJPG",
+      "actual_res": "640x480",
+      "capture_fps": 29.9
+    },
+    "640x480_YUYV": {
+      "opened": true,
+      "reported_fourcc": "YUYV",
+      "actual_res": "640x480",
+      "capture_fps": 30.05
+    },
+    "1280x720_MJPG": {
+      "opened": true,
+      "reported_fourcc": "MJPG",
+      "actual_res": "1280x720",
+      "capture_fps": 30.04
+    },
+    "1280x720_YUYV": {
+      "opened": true,
+      "reported_fourcc": "YUYV",
+      "actual_res": "1280x720",
+      "capture_fps": 10.0
+    }
+  },
+  "assist_baseline": {
+    "steps": 90,
+    "elapsed_s": 3.131,
+    "effective_loop_hz": 28.74,
+    "camera_measured_fps": 29.96,
+    "dropped_stale_frames": 65,
+    "face_landmarker": {
+      "n": 90,
+      "median_ms": 5.492,
+      "p95_ms": 6.454,
+      "max_ms": 37.159
+    },
+    "gazenet_v4_e2e_incl_preprocess": {
+      "n": 90,
+      "median_ms": 0.015,
+      "p95_ms": 0.019,
+      "max_ms": 0.035
+    },
+    "discrete_4target": {
+      "n": 90,
+      "median_ms": 0.001,
+      "p95_ms": 0.002,
+      "max_ms": 0.002
+    },
+    "filter_and_fixation": {
+      "n": 90,
+      "median_ms": 0.015,
+      "p95_ms": 0.018,
+      "max_ms": 0.026
+    },
+    "ui_render_1200x900": {
+      "n": 90,
+      "median_ms": 1.121,
+      "p95_ms": 1.399,
+      "max_ms": 57.888
+    },
+    "iot_telemetry_update": {
+      "n": 90,
+      "median_ms": 0.076,
+      "p95_ms": 0.101,
+      "max_ms": 0.161
+    },
+    "end_to_end_frame_age": {
+      "n": 90,
+      "median_ms": 0.987,
+      "p95_ms": 2.032,
+      "max_ms": 8.633
+    },
+    "loop_step_total": {
+      "n": 90,
+      "median_ms": 6.787,
+      "p95_ms": 7.868,
+      "max_ms": 64.531
+    },
+    "rss_mb_samples": [
+      427.57,
+      427.58,
+      429.04
+    ],
+    "peak_rss_mb": 429.04
+  }
+}

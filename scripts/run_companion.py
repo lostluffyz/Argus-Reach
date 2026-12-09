@@ -20,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.camera import create_resizable_window, is_exit_key
+from src.camera.display import DisplayViewportTransform, query_active_window_size
 from src.reach.companion import (
     COMPANION_DEMO_CONTROLS,
     CompanionExpression,
@@ -47,6 +48,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--width", type=int, default=800)
     p.add_argument("--height", type=int, default=480)
     p.add_argument("--headless", action="store_true")
+    p.add_argument("--reduced-motion", action="store_true", help="Use fixed expressions without idle animation")
     p.add_argument("--max-frames", type=int, default=None)
     return p.parse_args()
 
@@ -69,6 +71,7 @@ def run_companion(args: argparse.Namespace) -> int:
     if dash_url:
         comp.set_connecting(f"Connecting to ARGUS Care ({dash_url})...")
 
+    simulated_preview = bool(args.demo)
     if args.demo:
         comp.schedule_reminder("water_1", "Water check-in", "Gentle reminder: would you like water?", kind="water")
         comp.handle_event(ReachEvent(event_type="REQUEST_CREATED", event_id="demo_req_1", payload={"request_type": "Water"}))
@@ -81,6 +84,10 @@ def run_companion(args: argparse.Namespace) -> int:
         def _on_mouse(event, x, y, _flags, _param) -> None:
             if event != cv2.EVENT_LBUTTONDOWN:
                 return
+            win_w, win_h = query_active_window_size(WINDOW_TITLE, args.width, args.height)
+            transform = DisplayViewportTransform(args.width, args.height, win_w, win_h)
+            nx, ny = transform.window_px_to_norm(x, y)
+            x, y = transform.norm_to_canvas_px(nx, ny)
             for _, _, st_name, x1, y1, x2, y2 in companion_demo_button_rects(args.width, args.height):
                 if x1 <= x <= x2 and y1 <= y <= y2:
                     comp.trigger_demo_state(st_name)
@@ -104,6 +111,7 @@ def run_companion(args: argparse.Namespace) -> int:
                     with urlopen(req, timeout=1.0) as resp:
                         snap = json.loads(resp.read().decode("utf-8"))
                     comp.sync_from_store_snapshot(snap, now_s=now_s)
+                    simulated_preview = False
                     retry_attempts = 0
                     poll_interval_s = 0.6
                 except HTTPError as err:
@@ -132,8 +140,12 @@ def run_companion(args: argparse.Namespace) -> int:
             else:
                 comp.sync_from_state(now_s=now_s)
 
-            canvas = render_companion_window(comp, width=args.width, height=args.height, phase_s=now_s)
             if not args.headless:
+                canvas = render_companion_window(
+                    comp, width=args.width, height=args.height, phase_s=now_s,
+                    reduced_motion=getattr(args, "reduced_motion", False),
+                    standalone=dash_url is None, simulated_preview=simulated_preview,
+                )
                 cv2.imshow(WINDOW_TITLE, canvas)
                 k = cv2.waitKey(30)
                 if is_exit_key(k):

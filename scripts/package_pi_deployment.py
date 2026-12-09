@@ -17,6 +17,11 @@ RUNTIME_ROOT_FILES: Tuple[str, ...] = (
     "requirements_pi.txt",
 )
 
+V4_ONNX_PACKAGE_FILES = (
+    "models/gaze_net/v4/argus_gazenet_v4_best.onnx",
+    "models/gaze_net/v4/argus_gazenet_v4_best.onnx.data",
+)
+
 RUNTIME_CONFIG_FILES: Tuple[str, ...] = (
     "configs/default.json",
     "configs/pi4_deployment.json",
@@ -29,6 +34,8 @@ RUNTIME_CONFIG_FILES: Tuple[str, ...] = (
 RUNTIME_SCRIPT_FILES: Tuple[str, ...] = (
     "scripts/argus_launcher.py",
     "scripts/diagnose_pi_runtime.py",
+    "scripts/diagnose_cameras.py",
+    "scripts/setup_models.py",
     "scripts/install_raspberry_pi.sh",
     "scripts/launch_argus.sh",
     "scripts/run_argus.py",
@@ -47,8 +54,7 @@ SELECTED_RUNTIME_MODELS: Tuple[str, ...] = (
     "models/hand/hand_landmarker.task",
     "models/hand_v2/hand_mlp_v2_selected.pt",
     "models/gaze_net/ds_cnn_full/argus_gazenet_best.onnx",
-    "models/gaze/screen_calibration_geometric.json",
-    "models/gaze/screen_calibration_gazenet_ds_cnn_onnx.json",
+    "models/MODEL_MANIFEST.json",
 )
 
 EXCLUDED_DIRECTORIES: Tuple[str, ...] = (
@@ -73,7 +79,7 @@ def _should_skip_tree_file(p: Path) -> bool:
     return False
 
 
-def collect_pi_runtime_manifest(repo_root: Path = PROJECT_ROOT) -> Dict[str, Any]:
+def collect_pi_runtime_manifest(repo_root: Path = PROJECT_ROOT, *, include_v4: bool = False) -> Dict[str, Any]:
     """Compute exact file list and total byte footprint of the stripped Pi runtime bundle."""
     root = Path(repo_root)
     rel_files: List[Path] = []
@@ -83,12 +89,18 @@ def collect_pi_runtime_manifest(repo_root: Path = PROJECT_ROOT) -> Dict[str, Any
         if cand.is_file():
             rel_files.append(Path(rel))
 
-    for dir_rel in ("src", "assets/pictograms"):
+    for dir_rel in ("src", "assets/pictograms", "assets/brand"):
         d = root / dir_rel
         if d.is_dir():
             for p in sorted(d.rglob("*")):
                 if p.is_file() and not _should_skip_tree_file(p):
                     rel_files.append(p.relative_to(root))
+
+    if include_v4:
+        from src.gaze.v4_release import V4_ONNX, verify_v4_artifact
+
+        verify_v4_artifact(root / V4_ONNX_PACKAGE_FILES[0], V4_ONNX)
+        rel_files.extend(Path(name) for name in V4_ONNX_PACKAGE_FILES)
 
     unique_rels = sorted(set(rel_files))
     total_bytes = sum((root / rf).stat().st_size for rf in unique_rels)
@@ -112,8 +124,11 @@ def build_pi_runtime_bundle(
     *,
     repo_root: Path = PROJECT_ROOT,
     overwrite: bool = False,
+    include_v4: bool = False,
 ) -> Dict[str, Any]:
     """Stage lightweight ARM64 Raspberry Pi 4B runtime files + SHA-256 manifest into output_dir."""
+    root = Path(repo_root)
+    manifest = collect_pi_runtime_manifest(root, include_v4=include_v4)
     out = Path(output_dir)
     if out.exists():
         if not overwrite:
@@ -121,8 +136,6 @@ def build_pi_runtime_bundle(
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
 
-    root = Path(repo_root)
-    manifest = collect_pi_runtime_manifest(root)
     hashes: Dict[str, str] = {}
     for rel_str in manifest["files"]:
         src = root / rel_str
@@ -170,6 +183,7 @@ def verify_pi_bundle_completeness(bundle_dir: Path) -> Dict[str, Any]:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Package lightweight NRL_ARGUS Raspberry Pi 4B runtime")
     p.add_argument("--out-dir", type=Path, default=None, help="Target output directory to populate (omit for dry-run size check)")
+    p.add_argument("--include-v4", action="store_true", help="Include verified private V4 ONNX graph and external tensors")
     p.add_argument("--overwrite", action="store_true")
     return p.parse_args()
 
@@ -177,10 +191,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     if args.out_dir is None:
-        info = collect_pi_runtime_manifest()
+        info = collect_pi_runtime_manifest(include_v4=args.include_v4)
         print(json.dumps(info, indent=2))
         return 0
-    meta = build_pi_runtime_bundle(args.out_dir, overwrite=bool(args.overwrite))
+    meta = build_pi_runtime_bundle(args.out_dir, overwrite=bool(args.overwrite), include_v4=args.include_v4)
     print(f"Staged lightweight Pi 4B runtime bundle -> {args.out_dir} ({meta['file_count']} files, {meta['total_mb']} MB)")
     return 0
 

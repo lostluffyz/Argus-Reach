@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050505">
+  <link rel="icon" href="/brand/argus-lockup.jpg" type="image/jpeg">
+  <link rel="stylesheet" href="/care.css">
+  <script src="/login.js" defer></script>
+  <title>Sign in · ARGUS Care</title>
+</head>
+<body class="login-page">
+  <main class="login-panel">
+    <div class="logo login-logo"><img src="/brand/argus-wordmark.jpg" width="936" height="554" alt="ARGUS"></div>
+    <div class="login-content">
+      <h1>Caregiver sign-in</h1>
+      <p class="muted">Enter the private session token from the ARGUS operator.</p>
+      <form id="loginForm">
+        <label for="tok">Session token</label>
+        <input id="tok" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="err">
+        <p id="err" class="form-error" role="alert"></p>
+        <button type="submit" class="primary">Open Care <span lang="hi">लॉगिन करें</span></button>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

@@ -8,7 +8,7 @@
 
 ## Pre-Flight Launch
 ```bash
-cd /home/dipesh/Documents/Dipesh/NRL_Project
+cd .
 # Standalone Eye Tracking Lab (recommended first for isolated cursor & dwell calibration):
 .venv/bin/python scripts/run_eye_diagnostic.py --calib-points 9
 

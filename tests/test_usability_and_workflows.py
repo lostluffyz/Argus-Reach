@@ -37,6 +37,11 @@ class TestDisplayAndWorkflows(unittest.TestCase):
         self.assertLessEqual(h_small, 768)
         self.assertAlmostEqual(w_small / h_small, 640 / 480, places=2)
 
+        w_canvas, h_canvas = compute_display_size(1200, 900, screen_size=(1366, 768))
+        self.assertLessEqual(w_canvas, 1366 * 0.88)
+        self.assertLessEqual(h_canvas, 768 * 0.86)
+        self.assertAlmostEqual(w_canvas / h_canvas, 1200 / 900, places=2)
+
     def test_resume_plan_skips_completed_classes_and_handles_partial(self) -> None:
         counts = Counter({"open_palm": 100, "closed_fist": 70})
         hand_counts = Counter(

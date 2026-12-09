@@ -34,7 +34,7 @@ gh auth login
 Because private/non-commercial weights (`argus_gazenet_best.onnx` and `hand_mlp_v2_selected.pt`) and local `p001` files are excluded from public Git history, export a verified bundle once from your laptop:
 
 ```bash
-cd /home/dipesh/Documents/Dipesh/NRL_Project
+cd .
 .venv/bin/python scripts/setup_models.py --export-bundle /tmp/argus_private_models.tar.gz
 ```
 

@@ -7,6 +7,7 @@ import time
 from typing import Any, Callable, Deque, Optional
 
 from src.camera.base import CameraFrame, CameraSource, CameraStatus
+from src.camera.devices import CameraDevice, choose_camera
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +17,7 @@ class OpenCVCamera(CameraSource):
 
     def __init__(
         self,
-        camera_index: int = 0,
+        camera_index: Optional[int] = 0,
         width: int = 640,
         height: int = 480,
         target_fps: float = 30.0,
@@ -25,6 +26,10 @@ class OpenCVCamera(CameraSource):
         capture_factory: Optional[Callable[[int, Optional[int]], Any]] = None,
         fourcc: Optional[str] = None,
         buffer_size: Optional[int] = None,
+        *,
+        camera_device: Optional[str] = None,
+        preferred_name_hint: Optional[str] = None,
+        reconnect_interval_s: float = 1.0,
     ) -> None:
         if width <= 0 or height <= 0:
             raise ValueError(f"Resolution must be positive, got {width}x{height}")
@@ -37,7 +42,16 @@ class OpenCVCamera(CameraSource):
         if buffer_size is not None and buffer_size <= 0:
             raise ValueError(f"buffer_size must be positive, got {buffer_size}")
 
+        if camera_index is not None and camera_index < 0:
+            raise ValueError("camera index must be nonnegative")
         self.camera_index = camera_index
+        self.camera_device = camera_device
+        self.preferred_name_hint = preferred_name_hint
+        self.device: Optional[CameraDevice] = None
+        self._reconnect_interval_s = max(0.2, reconnect_interval_s)
+        self._retry_at = 0.0
+        self._capture_failures = 0
+        self._opened_once = False
         self.requested_width = width
         self.requested_height = height
         self.requested_fps = float(target_fps)
@@ -102,44 +116,92 @@ class OpenCVCamera(CameraSource):
 
     def _create_capture(self) -> Any:
         if self._capture_factory is not None:
-            return self._capture_factory(self.camera_index, self.backend)
+            return self._capture_factory(self.camera_index or 0, self.backend)
 
         import cv2  # Deferred import so module metadata stays lightweight
 
         selected_backend = self.backend
         if selected_backend is None and sys.platform.startswith("linux"):
             selected_backend = getattr(cv2, "CAP_V4L2", cv2.CAP_ANY)
+        source = (
+            self.device.index if self.device is not None and sys.platform == "win32"
+            else self.device.source if self.device is not None
+            else (self.camera_device or self.camera_index or 0)
+        )
+        if selected_backend is None and sys.platform == "win32":
+            # Try both common Windows webcam APIs with the same selected index.
+            # This does not enumerate or switch cameras; it only retries the chosen source.
+            for backend_name in ("CAP_DSHOW", "CAP_MSMF"):
+                backend_id = getattr(cv2, backend_name, None)
+                if backend_id is None:
+                    continue
+                candidate = cv2.VideoCapture(source, backend_id)
+                if candidate is not None and candidate.isOpened():
+                    return candidate
+                if candidate is not None:
+                    candidate.release()
         if selected_backend is not None:
-            return cv2.VideoCapture(self.camera_index, selected_backend)
-        return cv2.VideoCapture(self.camera_index)
+            return cv2.VideoCapture(source, selected_backend)
+        return cv2.VideoCapture(source)
 
     def open(self) -> bool:
         """Initialize the webcam and inspect negotiated properties safely."""
         self.release()
+        self.device = None
+        return self._open_selected(reopen=False)
+
+    def _open_selected(self, *, reopen: bool) -> bool:
         self._last_error = None
         self._timestamps.clear()
-
         try:
+            if self._capture_factory is None and sys.platform.startswith("linux"):
+                if reopen and self.device is not None:
+                    pinned = choose_camera(None, self.device.source)
+                    if pinned.identity != self.device.identity:
+                        raise OSError("Selected camera identity changed; restart with an explicit selection")
+                    self.device = pinned
+                else:
+                    self.device = choose_camera(
+                        self.camera_index,
+                        self.camera_device,
+                        preferred_name_hint=self.preferred_name_hint,
+                    )
+            elif self._capture_factory is None and sys.platform == "win32":
+                self.device = choose_camera(
+                    self.camera_index,
+                    self.camera_device,
+                    preferred_name_hint=self.preferred_name_hint,
+                )
             cap = self._create_capture()
             if cap is None or not cap.isOpened():
-                self._last_error = f"Failed to open camera index {self.camera_index}"
+                source = self.device.source if self.device else (self.camera_device or f"camera index {self.camera_index}")
+                self._last_error = f"Failed to open {source}. Close other camera applications and check supported formats."
                 if cap is not None:
-                    try:
-                        cap.release()
-                    except Exception:
-                        pass
+                    cap.release()
                 return False
 
             self._cap = cap
             self._configure_capture_properties(cap)
             self._read_reported_properties(cap)
             self._connected = True
+            self._opened_once = True
+            self._capture_failures = 0
             return True
+        except OSError as exc:
+            self._last_error = str(exc)
         except Exception as exc:
             self._last_error = f"Camera initialization exception: {exc}"
-            logger.exception("Failed to initialize OpenCVCamera(%s)", self.camera_index)
-            self.release()
-            return False
+            logger.debug("Camera initialization failed", exc_info=True)
+        self._close_capture()
+        return False
+
+    def _on_read_failure(self, message: str) -> None:
+        self._connected = False
+        self._last_error = message
+        self._capture_failures += 1
+        if self._capture_failures >= 3 and self.device is not None:
+            self._close_capture()
+            self._retry_at = time.monotonic() + self._reconnect_interval_s
 
     def _configure_capture_properties(self, cap: Any) -> None:
         try:
@@ -206,7 +268,12 @@ class OpenCVCamera(CameraSource):
     def read(self) -> CameraFrame:
         """Capture one frame, returning an invalid CameraFrame on failure or disconnect."""
         if not self.is_opened():
-            self._connected = False
+            if self._opened_once and self.device is not None and time.monotonic() >= self._retry_at:
+                self._retry_at = time.monotonic() + self._reconnect_interval_s
+                self._close_capture()
+                self._open_selected(reopen=True)
+            self._connected = self.is_opened()
+        if not self.is_opened():
             ts = time.monotonic()
             return CameraFrame(
                 data=None,
@@ -220,8 +287,7 @@ class OpenCVCamera(CameraSource):
         try:
             ret, raw_frame = self._cap.read()
         except Exception as exc:
-            self._connected = False
-            self._last_error = f"Camera read exception: {exc}"
+            self._on_read_failure(f"Camera read exception: {exc}")
             logger.exception("Exception reading frame from camera %s", self.camera_index)
             return CameraFrame(
                 data=None,
@@ -235,8 +301,7 @@ class OpenCVCamera(CameraSource):
         valid_shape, width, height = self._is_valid_image(raw_frame)
         ts = time.monotonic()
         if not ret or not valid_shape:
-            self._connected = False
-            self._last_error = "Camera returned invalid or empty frame"
+            self._on_read_failure("Camera returned an empty frame; check USB connection or camera contention")
             return CameraFrame(
                 data=None,
                 width=0,
@@ -248,6 +313,7 @@ class OpenCVCamera(CameraSource):
 
         self._connected = True
         self._last_error = None
+        self._capture_failures = 0
         self._frame_id += 1
         self._actual_width = width
         self._actual_height = height
@@ -263,6 +329,11 @@ class OpenCVCamera(CameraSource):
         )
 
     def release(self) -> None:
+        """Stop capture and cancel automatic reconnects."""
+        self._opened_once = False
+        self._close_capture()
+
+    def _close_capture(self) -> None:
         """Safely release the camera capture handle."""
         cap = self._cap
         self._cap = None

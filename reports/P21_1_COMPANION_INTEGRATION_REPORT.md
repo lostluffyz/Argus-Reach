@@ -15,4 +15,4 @@
    - Removed the misleading unconditional startup reminder message unless `--demo` or Care triggers a reminder.
 3. **Zero Webcam Contention (`scripts/run_argus_launcher.py` & CLI):**
    - `ARGUS Companion` strictly keeps `uses_webcam=False`, `can_control_mobility=False`, and `ESP32CompanionContract(physical_hardware_enabled=False)`.
-   - Default `assist` card in [scripts/run_argus_launcher.py](file:///home/dipesh/Documents/Dipesh/NRL_Project/scripts/run_argus_launcher.py) starts Care on localhost loopback (`http://127.0.0.1:8765`) so Companion connects out of the box alongside Assist; `--lan --prompt-auth-token` remains documented for smartphone Wi-Fi pairing.
+   - Default `assist` card in [scripts/run_argus_launcher.py](https://github.com/lostluffyz/Argus-Reach/blob/main/scripts/run_argus_launcher.py) starts Care on localhost loopback (`http://127.0.0.1:8765`) so Companion connects out of the box alongside Assist; `--lan --prompt-auth-token` remains documented for smartphone Wi-Fi pairing.

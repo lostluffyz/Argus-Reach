@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 import json
 import logging
 import math
+from src import _resource_compat as resource
 from pathlib import Path
-import resource
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 

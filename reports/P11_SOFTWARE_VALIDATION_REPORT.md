@@ -1,7 +1,7 @@
 # NRL_ARGUS P11 Software Validation Report
 
 ## 1. Validation Scope
-All automated unit/integration tests, 1,000-frame bounded fault/stress runs, offline launcher diagnostics, and benchmark scripts were executed inside `/home/dipesh/Documents/Dipesh/NRL_Project` using `.venv/bin/python`. Live camera tracking validation with human subjects and physical Raspberry Pi 4B ARM64 deployment remain to be verified by the project owner.
+All automated unit/integration tests, 1,000-frame bounded fault/stress runs, offline launcher diagnostics, and benchmark scripts were executed inside `.` using `.venv/bin/python`. Live camera tracking validation with human subjects and physical Raspberry Pi 4B ARM64 deployment remain to be verified by the project owner.
 
 ## 2. Preserved Assets Verification
 - Hand V2 baseline (`models/hand_v2/hand_mlp_v2_selected.pt`): **preserved & verified** (`checkpoint_verified`).

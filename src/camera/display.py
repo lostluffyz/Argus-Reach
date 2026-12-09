@@ -3,17 +3,30 @@
 from dataclasses import dataclass
 import re
 import subprocess
+import sys
 from typing import Iterable, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+
+from src.ui.brand import BLACK, LINE, TEXT, bgr
 
 DEFAULT_PREVIEW_WIDTH = 1200
 DEFAULT_PREVIEW_HEIGHT = 900
 
 
 def detect_screen_size() -> Optional[Tuple[int, int]]:
-    """Best-effort detection of active display dimensions on Linux without heavy deps."""
+    """Best-effort active display detection on Windows and Linux."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            width, height = int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+            if width >= 320 and height >= 240:
+                return width, height
+        except Exception:
+            pass
     for cmd in (["xrandr", "--current"], ["kscreen-doctor", "-o"]):
         try:
             proc = subprocess.run(
@@ -57,8 +70,8 @@ def compute_display_size(
             max_h = min(max_h, max(240, int(sh * 0.86)))
 
     scale = min(max_w / float(frame_width), max_h / float(frame_height))
-    out_w = max(frame_width, int(round(frame_width * scale)))
-    out_h = max(frame_height, int(round(frame_height * scale)))
+    out_w = max(1, int(round(frame_width * scale)))
+    out_h = max(1, int(round(frame_height * scale)))
     return out_w, out_h
 
 
@@ -97,79 +110,71 @@ def resize_preserving_aspect(
     return cv2.resize(bgr_image, (disp_w, disp_h), interpolation=cv2.INTER_LINEAR)
 
 
+def fit_canvas_text(
+    text: str,
+    max_width_px: int,
+    *,
+    font_scale: float = 0.48,
+    thickness: int = 1,
+) -> str:
+    """Fit an OpenCV text run by pixel width."""
+    text = str(text)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    if cv2.getTextSize(text, font, font_scale, thickness)[0][0] <= max_width_px:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if cv2.getTextSize(text[:mid] + "...", font, font_scale, thickness)[0][0] <= max_width_px:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low] + "..." if low else ""
+
+
 def draw_hud_panels(
     canvas: np.ndarray,
     *,
     header_lines: Sequence[Tuple[str, Tuple[int, int, int]]] = (),
     footer_lines: Sequence[Tuple[str, Tuple[int, int, int]]] = (),
     badge_text: Optional[str] = None,
-    badge_color: Tuple[int, int, int] = (40, 160, 40),
+    badge_color: Tuple[int, int, int] = (40, 90, 40),
+    header_top: int = 0,
 ) -> np.ndarray:
-    """Draw semi-transparent top/bottom HUD banners with crisp scaled typography."""
+    """Draw collision-free, opaque status bands without full-frame blending."""
     h, w = canvas.shape[:2]
-    font_scale = max(0.55, min(0.85, w / 1500.0))
-    line_step = max(24, int(round(32 * (w / 1200.0))))
-    thickness = 2 if w >= 900 else 1
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = max(0.47, min(0.7, w / 1650.0))
+    line_step = max(19, int(round(26 * (w / 1200.0))))
+    pad = 12
+    ink, border = bgr(BLACK), bgr(LINE)
+
+    badge_width = 0
+    if badge_text:
+        badge_text = fit_canvas_text(badge_text, w // 3, font_scale=scale)
+        badge_width = cv2.getTextSize(badge_text, font, scale, 1)[0][0] + 16
 
     if header_lines:
-        panel_h = len(header_lines) * line_step + 18
-        overlay = canvas.copy()
-        cv2.rectangle(overlay, (0, 0), (w, min(h, panel_h)), (18, 18, 22), -1)
-        cv2.addWeighted(overlay, 0.72, canvas, 0.28, 0.0, canvas)
-        cv2.line(canvas, (0, min(h - 1, panel_h)), (w, min(h - 1, panel_h)), (70, 190, 140), 1)
+        end = min(h - 1, header_top + len(header_lines) * line_step + 12)
+        cv2.rectangle(canvas, (0, header_top), (w, end), ink, -1)
+        cv2.line(canvas, (0, end), (w, end), border, 1)
         for idx, (text, color) in enumerate(header_lines):
-            y = 28 + idx * line_step
-            cv2.putText(
-                canvas,
-                text,
-                (16, y),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                font_scale,
-                color,
-                thickness,
-                cv2.LINE_AA,
-            )
+            available = w - 2 * pad - (badge_width + pad if idx == 0 and badge_width else 0)
+            shown = fit_canvas_text(text, available, font_scale=scale)
+            cv2.putText(canvas, shown, (pad, header_top + 18 + idx * line_step), font, scale, color, 1, cv2.LINE_AA)
 
     if badge_text:
-        (tw, th), _ = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
-        pad_x, pad_y = 14, 10
-        x2 = w - 16
-        x1 = max(16, x2 - tw - 2 * pad_x)
-        y1 = 14
-        y2 = y1 + th + 2 * pad_y
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), badge_color, -1)
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), (245, 245, 245), 1)
-        cv2.putText(
-            canvas,
-            badge_text,
-            (x1 + pad_x, y2 - pad_y),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            font_scale,
-            (255, 255, 255),
-            thickness,
-            cv2.LINE_AA,
-        )
+        x = w - pad - badge_width
+        cv2.rectangle(canvas, (x, header_top + 3), (w - pad, header_top + 23), badge_color, -1)
+        cv2.putText(canvas, badge_text, (x + 8, header_top + 18), font, scale, bgr(TEXT), 1, cv2.LINE_AA)
 
     if footer_lines:
-        panel_h = len(footer_lines) * line_step + 16
-        y_top = max(0, h - panel_h)
-        overlay = canvas.copy()
-        cv2.rectangle(overlay, (0, y_top), (w, h), (18, 18, 22), -1)
-        cv2.addWeighted(overlay, 0.72, canvas, 0.28, 0.0, canvas)
-        cv2.line(canvas, (0, y_top), (w, y_top), (70, 190, 140), 1)
+        y = max(0, h - len(footer_lines) * line_step - 12)
+        cv2.rectangle(canvas, (0, y), (w, h), ink, -1)
+        cv2.line(canvas, (0, y), (w, y), border, 1)
         for idx, (text, color) in enumerate(footer_lines):
-            y = y_top + 28 + idx * line_step
-            cv2.putText(
-                canvas,
-                text,
-                (16, y),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                font_scale,
-                color,
-                thickness,
-                cv2.LINE_AA,
-            )
-
+            shown = fit_canvas_text(text, w - 2 * pad, font_scale=scale)
+            cv2.putText(canvas, shown, (pad, y + 18 + idx * line_step), font, scale, color, 1, cv2.LINE_AA)
     return canvas
 
 

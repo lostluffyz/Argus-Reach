@@ -1,6 +1,6 @@
 # P22 Pre-Release Audit — NRL_ARGUS (`v0.1.0-alpha`)
 
-**Project Root Audited:** `/home/dipesh/Documents/Dipesh/NRL_Project`  
+**Project Root Audited:** `.`  
 **Audit Date:** `2026-12-08`  
 **Target Public Repo / Tag:** `NRL-ARGUS` / `v0.1.0-alpha`
 
