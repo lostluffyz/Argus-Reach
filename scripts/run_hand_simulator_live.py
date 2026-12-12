@@ -4,6 +4,7 @@ import argparse
 from collections import deque
 import json
 from pathlib import Path
+import platform
 import sys
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -19,13 +20,19 @@ from scripts.run_multimodal import resolve_dry_run_motor_packet
 from scripts.run_simulator import render_simulator_canvas
 from src.camera.devices import add_camera_arguments, camera_label
 from src.camera import CameraFrame, CameraSource, CameraStatus, OpenCVCamera, create_resizable_window, is_exit_key
-from src.runtime import LatestFrameSlot
+from src.runtime import LatestFrameSlot, configure_bounded_cpu_threads
 from src.control import WheelchairCommand
 from src.hand import DEFAULT_HAND_MODEL_PATH, HandGestureLabel, HandLandmarkerConfig, HandPrediction, MediaPipeHandLandmarker
 from src.hand.classifier import HandClassifierConfig, HandGestureClassifier
 from src.hand.model import DEFAULT_V2_SELECTED_CHECKPOINT_PATH
 from src.hand.motion_v4 import ARGUSMotionV4Hybrid
-from src.hardware import DryRunMotorDriver
+from src.hardware import (
+    DEFAULT_ESP32_AP_IP,
+    DEFAULT_ESP32_UDP_PORT,
+    DryRunMotorDriver,
+    ESP32WiFiConfig,
+    ESP32WiFiTelemetrySender,
+)
 from src.runtime.unified_ui import annotate_live_webcam_preview
 from src.sim import DifferentialDriveSimulator, SimulatorConfig, step_hand_only_simulator
 from src.fusion import MultimodalSafetyStateMachine, StateMachineConfig, SystemState
@@ -58,6 +65,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-camera", action="store_true", help="Keyboard-only synthetic mode without webcam")
     parser.add_argument("--headless", action="store_true", help="Headless dry-run check")
     parser.add_argument("--max-frames", type=int, default=None)
+    parser.add_argument("--esp32-ip", default=DEFAULT_ESP32_AP_IP, help="ESP32 WiFi AP IP for UDP control packets")
+    parser.add_argument("--esp32-port", type=int, default=DEFAULT_ESP32_UDP_PORT, help="ESP32 UDP port (default: 4210)")
+    parser.add_argument("--no-esp32-wifi", action="store_true", help="Disable streaming simulator control packets over WiFi UDP")
     return parser.parse_args()
 
 
@@ -115,6 +125,13 @@ def run_live_hand_simulator(
     sim = DifferentialDriveSimulator(SimulatorConfig())
     sm = MultimodalSafetyStateMachine(StateMachineConfig(temporal_confirmation_s=0.25))
     driver = DryRunMotorDriver()
+    wifi_sender = ESP32WiFiTelemetrySender(
+        ESP32WiFiConfig(
+            host=getattr(args, "esp32_ip", DEFAULT_ESP32_AP_IP),
+            port=int(getattr(args, "esp32_port", DEFAULT_ESP32_UDP_PORT)),
+            enabled=not bool(getattr(args, "no_esp32_wifi", False)) and not bool(args.headless),
+        )
+    )
     is_ai_mode = (args.mode == "ai") and (not args.no_camera)
 
     cam: Optional[CameraSource] = camera
@@ -123,6 +140,10 @@ def run_live_hand_simulator(
     motion_v4: Optional[ARGUSMotionV4Hybrid] = None
     cam_ok = False
     model_ok = False
+
+    is_arm64 = platform.machine().lower() in ("aarch64", "arm64")
+    if is_arm64:
+        configure_bounded_cpu_threads(2)
 
     if is_ai_mode:
         if cam is None:
@@ -140,7 +161,7 @@ def run_live_hand_simulator(
                 buffer_size=args.buffer_size,
             )
         if hlm is None:
-            hlm = MediaPipeHandLandmarker(HandLandmarkerConfig(model_path=args.hand_model, num_hands=2))
+            hlm = MediaPipeHandLandmarker(HandLandmarkerConfig(model_path=args.hand_model, num_hands=(1 if is_arm64 else 2)))
         clf = HandGestureClassifier(HandClassifierConfig(checkpoint_path=args.checkpoint))
         if getattr(args, "motion_v4", False):
             motion_v4 = ARGUSMotionV4Hybrid(v2_checkpoint=args.checkpoint)
@@ -196,6 +217,7 @@ def run_live_hand_simulator(
             prev_t = now_s
 
             frame: Optional[CameraFrame] = None
+            sim_s = None
             hand_detected = False
             hand_landmarks = None
             raw_lbl = "NO_HAND"
@@ -325,6 +347,13 @@ def run_live_hand_simulator(
 
             fps_win.append(time.monotonic())
             fps_val = (len(fps_win) - 1) / max(1e-3, fps_win[-1] - fps_win[0]) if len(fps_win) >= 2 else 0.0
+            wifi_sender.send_simulator_state(
+                cmd=accepted.value,
+                state=state_lbl,
+                estop=(state_lbl == "EMERGENCY_STOP"),
+                speed_mps=getattr(sim_s, "linear_velocity_mps", 0.0),
+                now_s=now_s,
+            )
 
             if not args.headless:
                 preview = annotate_live_webcam_preview(
@@ -414,6 +443,7 @@ def run_live_hand_simulator(
             cam.release()
         if hlm is not None:
             hlm.close()
+        wifi_sender.close()
         driver.close()
         if not args.headless:
             cv2.destroyAllWindows()

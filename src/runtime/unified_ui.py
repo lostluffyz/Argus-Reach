@@ -89,7 +89,8 @@ def annotate_live_webcam_preview(
     src_col = (25, 135, 65) if is_genuine_webcam else (25, 95, 175)
     cv2.rectangle(img, (6, 6), (252, 30), src_col, -1)
     cv2.putText(img, src_txt, (12, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1, cv2.LINE_AA)
-    return cv2.resize(img, (width, height), interpolation=cv2.INTER_LINEAR)
+    interp = cv2.INTER_NEAREST if width <= 260 else cv2.INTER_LINEAR
+    return cv2.resize(img, (width, height), interpolation=interp)
 
 
 def _draw_nav_bar(
@@ -367,7 +368,7 @@ def render_unified_argus_frame(
             pw, ph = (240, 180) if lmode == "diagnostic" else (200, 150)
             px, py = width - pw - 16, height - ph - 48
             if px > 20 and py > 20:
-                pv = cv2.resize(camera_preview, (pw, ph), interpolation=cv2.INTER_LINEAR)
+                pv = cv2.resize(camera_preview, (pw, ph), interpolation=cv2.INTER_NEAREST)
                 canvas[py : py + ph, px : px + pw] = pv
                 cv2.rectangle(canvas, (px, py), (px + pw, py + ph), (0, 225, 255), 2)
 

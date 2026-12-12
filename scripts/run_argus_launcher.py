@@ -8,6 +8,8 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
+import secrets
 import subprocess
 import signal
 import sys
@@ -24,6 +26,7 @@ from src.camera.devices import enumerate_cameras
 from src.gaze.v4_release import V4_BACKENDS
 from src.gaze.model_registry import GazeModelRegistry, compute_file_sha256
 from src.hand.model import DEFAULT_V2_SELECTED_CHECKPOINT_PATH
+from src.iot import discover_local_lan_ip
 from src.runtime.core_runtime import validate_all_artifacts
 from src.runtime.pi_runtime import DEFAULT_PI_CONFIG_PATH, PiDeploymentConfig, list_reach_profiles
 
@@ -334,6 +337,7 @@ def resolve_card_argv(
     session_mode: Optional[str] = None,
     calibration_points: Optional[int] = None,
     patient_profile: Optional[str] = None,
+    auth_token: Optional[str] = None,
 ) -> List[str]:
     """Build exact subprocess argv for a launcher card without auto-arming mobility."""
     spec = next((c for c in LAUNCHER_CARDS if c.card_id == card_id), None)
@@ -341,6 +345,10 @@ def resolve_card_argv(
         raise KeyError(f"Unknown launcher card: {card_id!r}")
     py = python_exe or sys.executable
     argv = [py, *spec.command_args]
+    is_arm64 = platform.machine().lower() in ("aarch64", "arm64")
+    if is_arm64 and card_id in ("assist", "patient") and "desktop_external_webcam" in argv:
+        idx = argv.index("desktop_external_webcam")
+        argv[idx] = "pi4_single_device"
     if card_id in ("assist", "patient"):
         argv.append("--camera-consent")
     if camera_device and spec.uses_webcam:
@@ -349,12 +357,26 @@ def resolve_card_argv(
         argv.extend(("--camera-index", str(camera_index)))
     if gaze_backend and card_id in GAZE_MODEL_CARDS:
         argv.extend(("--gaze-backend", gaze_backend))
+    elif (
+        is_arm64
+        and gaze_backend is None
+        and card_id in ("assist", "patient")
+        and not (PROJECT_ROOT / "models/gaze_net/v4/argus_gazenet_v4_best.onnx").is_file()
+        and (PROJECT_ROOT / "models/gaze_net/ds_cnn_full/argus_gazenet_best.onnx").is_file()
+    ):
+        argv.extend(("--gaze-backend", "gazenet_ds_cnn_onnx"))
     if session_mode and card_id in CARE_SERVER_CARDS:
         argv.extend(("--session-mode", session_mode))
     if calibration_points and card_id in GAZE_MODEL_CARDS:
         argv.extend(("--calib-points", str(calibration_points)))
     if patient_profile and card_id in ("assist", "patient"):
         argv.extend(("--patient-profile", patient_profile))
+    if card_id in ("assist", "patient", "eye_lab", "eye_lab_v4") and "--fullscreen" not in argv:
+        argv.append("--fullscreen")
+    if auth_token and card_id in CARE_SERVER_CARDS:
+        if card_id == "care" and "--lan" not in argv:
+            argv.append("--lan")
+        argv.extend(("--auth-token", auth_token))
     return argv
 
 
@@ -416,6 +438,7 @@ class LauncherProcessManager:
         gaze_backend: Optional[str] = None,
         session_mode: Optional[str] = None, calibration_points: Optional[int] = None,
         patient_profile: Optional[str] = None,
+        auth_token: Optional[str] = None,
     ) -> tuple[bool, str]:
         ok, reason = self.check_launch_allowed(card_id)
         if not ok:
@@ -425,6 +448,7 @@ class LauncherProcessManager:
             gaze_backend=gaze_backend,
             session_mode=session_mode, calibration_points=calibration_points,
             patient_profile=patient_profile,
+            auth_token=auth_token,
         )
         env = dict(os.environ)
         env.setdefault("QT_QPA_PLATFORM", "xcb")
@@ -491,8 +515,13 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
              fg=brand.TEXT, bg="#000000").pack(side="left")
     tk.Label(brand_group, text="CONTROL CENTER  ·  ASSISTIVE WORKSPACE",
              fg=brand.MUTED, bg="#000000", font=body_font).pack(side="left", padx=(14, 0))
-    tk.Label(header, text="Physical motor: STOP", fg=brand.WARNING, bg="#000000",
-             font=bold_font).pack(side="right")
+    header_right = tk.Frame(header, bg="#000000")
+    header_right.pack(side="right")
+    sys_health_var = tk.StringVar(value="")
+    tk.Label(header_right, textvariable=sys_health_var, fg=brand.MUTED, bg="#141418",
+             font=("DejaVu Sans Mono", max(8, round(9 * ui_scale))), padx=10, pady=3).pack(side="left", padx=(0, 12))
+    tk.Label(header_right, text="Physical motor: STOP", fg=brand.WARNING, bg="#000000",
+             font=bold_font).pack(side="left")
 
     footer = tk.Frame(root, bg=brand.SURFACE, padx=16, pady=6)
     footer.pack(side="bottom", fill="x")
@@ -534,10 +563,15 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
     )
     hero_canvas.pack(fill="x", pady=(0, 12))
 
+    _last_hero_size: list[tuple[int, int]] = [(0, 0)]
+
     def draw_hero(_event: Optional[tk.Event] = None) -> None:
-        hero_canvas.delete("all")
         width = max(1, hero_canvas.winfo_width())
         height = max(1, hero_canvas.winfo_height())
+        if (width, height) == _last_hero_size[0]:
+            return
+        _last_hero_size[0] = (width, height)
+        hero_canvas.delete("all")
         _draw_rounded_panel(
             hero_canvas, (2, 2, width - 2, height - 2),
             fill="#211a30", outline="#44325f", radius=22,
@@ -546,12 +580,12 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
             width * .48, height * .95, width * .59, height * .62,
             width * .70, height * .86, width * .83, height * .30,
             width * 1.02, height * .55,
-            smooth=True, splinesteps=32, fill="#7043a6", width=max(2, round(3 * ui_scale)),
+            smooth=True, splinesteps=8, fill="#7043a6", width=max(2, round(3 * ui_scale)),
         )
         hero_canvas.create_line(
             width * .57, height * 1.1, width * .70, height * .68,
             width * .81, height * .91, width * .94, height * .44,
-            smooth=True, splinesteps=32, fill="#a484d2", width=max(1, round(2 * ui_scale)),
+            smooth=True, splinesteps=8, fill="#a484d2", width=max(1, round(2 * ui_scale)),
         )
         hero_canvas.create_text(
             24, height * .36, text="Welcome to ARGUS", anchor="w",
@@ -590,10 +624,15 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
         copy_line(process, brand.SUCCESS, bold_font, 4),
         copy_line(notes, brand.MUTED, body_font, 10),
     ]
+    is_arm64 = platform.machine().lower() in ("aarch64", "arm64")
+    v4_available = (PROJECT_ROOT / "models/gaze_net/v4/argus_gazenet_v4_best.onnx").is_file()
+    v1_available = (PROJECT_ROOT / "models/gaze_net/ds_cnn_full/argus_gazenet_best.onnx").is_file()
+    default_backend_label = "V1 DS-CNN ONNX" if (is_arm64 and not v4_available and v1_available) else "Module default"
+    default_points_label = "9" if is_arm64 else "25"
     camera_option = tk.StringVar(value="Auto · first capture camera")
-    backend_option = tk.StringVar(value="Module default")
+    backend_option = tk.StringVar(value=default_backend_label)
     session_option = tk.StringVar(value="Fresh Demo Session")
-    point_option = tk.StringVar(value="25")
+    point_option = tk.StringVar(value=default_points_label)
     profile_option = tk.StringVar(value="Patient 1 (p001)")
     session_modes = {"Fresh Demo Session": "demo", "Persistent Care Session": "persistent"}
     profile_choices = {
@@ -639,6 +678,7 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
     def refresh_cameras() -> None:
         previous = camera_options.get(camera_option.get())
         has_previous = previous is not None and previous != (None, None)
+        preferred_usb: Optional[str] = None
         if sys.platform == "win32":
             # Windows camera enumeration would open/probe devices; offer explicit indices instead.
             options: dict[str, tuple[Optional[str], Optional[int]]] = {
@@ -647,15 +687,18 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
         else:
             options = {"Auto · first capture camera": (None, None)}
             for device in enumerate_cameras():
-                if device.status == "CAPTURE":
-                    options[f"{device.name} · video{device.index} (CAPTURE)"] = (device.source, None)
+                if device.status == "CAPTURE" and "isp" not in device.name.lower():
+                    label = f"{device.name} · video{device.index} (CAPTURE)"
+                    options[label] = (device.source, None)
+                    if preferred_usb is None and "usb" in device.bus.lower():
+                        preferred_usb = label
         if has_previous and previous not in options.values():
             options["Previously selected · unavailable"] = previous
         camera_options.clear()
         camera_options.update(options)
         camera_picker.configure(values=list(camera_options))
         if not has_previous:
-            preferred = next((lbl for lbl in options if "c930e" in lbl.lower()), None)
+            preferred = next((lbl for lbl in options if "c930e" in lbl.lower()), None) or preferred_usb
             default_camera = "Windows camera 0" if sys.platform == "win32" else "Auto · first capture camera"
             camera_option.set(preferred or default_camera)
         else:
@@ -697,6 +740,9 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
     selected = LAUNCHER_CARDS[0]
     advanced_view = False
 
+    session_token_var = tk.StringVar(value="Argus123")
+    lan_ip = discover_local_lan_ip()
+    care_lan_login_url = f"http://{lan_ip}:8765/login"
     care_status = tk.StringVar(value="Click to open · starts locally if needed")
     care_panel = tk.Frame(
         work, bg=brand.SURFACE, padx=14, pady=10,
@@ -707,7 +753,7 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
     care_copy.pack(side="left", fill="x", expand=True)
     tk.Label(care_copy, text="Care dashboard", fg=brand.TEXT, bg=brand.SURFACE,
              font=bold_font, anchor="w").pack(fill="x")
-    tk.Label(care_copy, text="Open the local caregiver and device admin page · Localhost only",
+    tk.Label(care_copy, text=f"Local: {CARE_LOCAL_URL}  ·  Phone/LAN: {care_lan_login_url}",
              fg=brand.MUTED, bg=brand.SURFACE, anchor="w").pack(fill="x", pady=(2, 1))
     care_link = tk.Label(
         care_copy, text=CARE_LOCAL_URL, fg=brand.PURPLE_LIGHT, bg=brand.SURFACE,
@@ -715,6 +761,35 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
     )
     care_link.pack(fill="x")
     care_link.bind("<Button-1>", lambda _event: open_care_dashboard())
+    token_row = tk.Frame(care_copy, bg=brand.SURFACE)
+    token_row.pack(fill="x", pady=(4, 0))
+    tk.Label(token_row, text="Web IoT login token:", fg=brand.MUTED, bg=brand.SURFACE,
+             font=body_font).pack(side="left")
+    tk.Entry(
+        token_row, textvariable=session_token_var, fg=brand.SUCCESS, bg=brand.GRAPHITE,
+        insertbackground=brand.TEXT, relief="flat", bd=4, width=18,
+        font=("DejaVu Sans Mono", max(9, round(10 * ui_scale)), "bold"),
+    ).pack(side="left", padx=(6, 8))
+
+    def current_session_token() -> str:
+        return session_token_var.get().strip() or "Argus123"
+
+    def copy_session_token() -> None:
+        tok = current_session_token()
+        root.clipboard_clear()
+        root.clipboard_append(tok)
+        status.set(f"Copied Care web IoT login token ({tok}) to clipboard.")
+
+    tk.Button(
+        token_row, text="Copy token", command=copy_session_token,
+        bg=brand.GRAPHITE, fg=brand.TEXT, relief="flat", bd=0,
+        padx=8, pady=2, cursor="hand2",
+    ).pack(side="left")
+    tk.Button(
+        token_row, text="Open Care UI", command=lambda: open_care_dashboard(),
+        bg=brand.PURPLE, fg=brand.TEXT, relief="flat", bd=0,
+        padx=10, pady=2, cursor="hand2",
+    ).pack(side="left", padx=(8, 0))
     care_state_label = tk.Label(care_panel, textvariable=care_status, fg=brand.MUTED,
                                 bg=brand.SURFACE, font=body_font, anchor="e", justify="right")
     care_state_label.pack(side="right", padx=(10, 0))
@@ -725,9 +800,7 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
     def open_care_dashboard() -> None:
         if not care_service_active():
             try:
-                # The Care dashboard's normal mode uses its existing database and
-                # avoids creating a demo-session directory just to open localhost.
-                started, message = manager.start("care")
+                started, message = manager.start("care", auth_token=current_session_token())
             except OSError as exc:
                 started, message = False, f"Unable to start the local Care dashboard: {exc}"
             if not started:
@@ -762,6 +835,7 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
                 session_mode=session_modes[session_option.get()],
                 calibration_points=int(point_option.get()),
                 patient_profile=profile_choices[profile_option.get()],
+                auth_token=current_session_token(),
             )
         except OSError as exc:
             message = f"Unable to start {selected.title}: {exc}"
@@ -793,9 +867,15 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
                                anchor="sw", justify="left")
     readiness_label.pack(side="bottom", fill="x")
 
+    _last_wrap_w: list[int] = [0]
+
     def wrap_details(event: tk.Event) -> None:
+        w = max(150, event.width - 40)
+        if abs(w - _last_wrap_w[0]) < 8:
+            return
+        _last_wrap_w[0] = w
         for label in (*labels, readiness_label):
-            label.configure(wraplength=max(150, event.width - 40))
+            label.configure(wraplength=w)
 
     work.bind("<Configure>", wrap_details)
 
@@ -879,23 +959,41 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
         module_list.see(index)
         select()
 
+    _last_card_state: dict[str, tuple[int, int, bool, bool, bool, bool]] = {}
+
     def draw_mode_card(card_id: str) -> None:
         canvas = mode_card_canvases.get(card_id)
         if canvas is None:
             return
         width = max(120, canvas.winfo_width())
         height = max(90, canvas.winfo_height())
-        canvas.delete("all")
         selected_card = selected.card_id == card_id
-        focused = canvas == root.focus_get()
+        try:
+            focused = canvas == root.focus_get()
+        except (KeyError, tk.TclError):
+            focused = False
+        hovered = card_id in mode_card_hovered
+        is_active = manager.is_running(card_id)
+        state_key = (width, height, selected_card, focused, hovered, is_active)
+        if _last_card_state.get(card_id) == state_key:
+            return
+        _last_card_state[card_id] = state_key
+        canvas.delete("all")
         accent = mode_card_accents[card_id]
-        fill = "#2B2535" if selected_card or card_id in mode_card_hovered else brand.SURFACE
-        outline = brand.LIME if selected_card or focused else (brand.PURPLE if card_id in mode_card_hovered else brand.LINE)
+        fill = "#2B2535" if selected_card or hovered else brand.SURFACE
+        outline = brand.LIME if selected_card or focused else (brand.PURPLE if hovered else brand.LINE)
         _draw_rounded_panel(canvas, (2, 2, width - 2, height - 2),
                             fill=fill, outline=outline, radius=18, width=2 if selected_card else 1)
+        if selected_card or hovered:
+            canvas.create_line(22, 4, width - 22, 4, fill=accent, width=3)
         canvas.create_oval(16, 15, 46, 45, fill=accent, outline="")
         canvas.create_text(31, 30, text=str(tuple(FRONT_CARD_DESCRIPTIONS).index(card_id) + 1),
                            fill=brand.BLACK, font=("Segoe UI", max(9, round(10 * ui_scale)), "bold"))
+        if is_active:
+            _draw_rounded_panel(canvas, (width - 82, 13, width - 14, 33),
+                                fill="#193824", outline=brand.SUCCESS, radius=10, width=1)
+            canvas.create_text(width - 48, 23, text="● ACTIVE", fill=brand.SUCCESS,
+                               font=("Segoe UI", max(7, round(8 * ui_scale)), "bold"))
         label, description = FRONT_CARD_DESCRIPTIONS[card_id]
         canvas.create_text(58, 21, text=label, anchor="nw", fill=brand.TEXT,
                            font=("Segoe UI", max(10, round(12 * ui_scale)), "bold"),
@@ -905,7 +1003,7 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
                            width=max(70, width - 34), justify="left")
         canvas.create_line(width * .52, height - 15, width * .66, height - 25,
                            width * .78, height - 13, width * .98, height - 24,
-                           smooth=True, splinesteps=20, fill=accent, width=2)
+                           smooth=True, splinesteps=8, fill=accent, width=2)
 
     for column, (_label, card_id) in enumerate(FRONT_QUICK_MODES):
         card_canvas = tk.Canvas(
@@ -954,9 +1052,38 @@ def launch_tk_gui(readiness: Dict[str, Any], manager: LauncherProcessManager) ->
     )
     more_tools_button.pack(fill="x", pady=(12, 0))
 
+    _last_tick_state: list[tuple[tuple[str, ...], bool]] = [((), False)]
+    _tick_count: list[int] = [0]
+
+    def _update_sys_health() -> None:
+        parts: list[str] = []
+        try:
+            temp_c = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip()) / 1000.0
+            parts.append(f"CPU {temp_c:.0f}°C")
+        except OSError:
+            pass
+        try:
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemAvailable:"):
+                    avail_gb = int(line.split()[1]) / (1024.0 * 1024.0)
+                    parts.append(f"RAM {avail_gb:.1f}GB free")
+                    break
+        except OSError:
+            pass
+        sys_health_var.set("  ·  ".join(parts))
+
     def tick() -> None:
-        refresh()
-        root.after(500, tick)
+        manager.refresh_exited()
+        running_now = tuple(sorted(c.card_id for c in LAUNCHER_CARDS if manager.is_running(c.card_id)))
+        care_now = care_service_active()
+        state_now = (running_now, care_now)
+        if state_now != _last_tick_state[0]:
+            _last_tick_state[0] = state_now
+            refresh()
+        if _tick_count[0] % 5 == 0:
+            _update_sys_health()
+        _tick_count[0] += 1
+        root.after(1000, tick)
 
     def close() -> None:
         manager.stop_all()

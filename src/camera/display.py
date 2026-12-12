@@ -1,6 +1,8 @@
 """Shared OpenCV resizable preview window and crisp HUD overlay helpers."""
 
 from dataclasses import dataclass
+import os
+import platform
 import re
 import subprocess
 import sys
@@ -85,16 +87,28 @@ def create_resizable_window(
 ) -> Tuple[int, int]:
     """Create a resizable WINDOW_NORMAL preview window preserving aspect ratio."""
     screen = detect_screen_size()
-    disp_w, disp_h = compute_display_size(
-        frame_width,
-        frame_height,
-        preferred_width=preferred_width,
-        preferred_height=preferred_height,
-        screen_size=screen,
-    )
+    fullscreen = os.environ.get("ARGUS_FULLSCREEN", "1") != "0"
+    if fullscreen and screen is not None and screen[0] > 0 and screen[1] > 0:
+        sw, sh = screen
+        # Render at the exact screen aspect ratio so fullscreen fills 100% of any
+        # display without letterboxing, capped at 1280px wide on ARM64 for speed.
+        max_w = 1280 if platform.machine().lower() in ("aarch64", "arm64") else 1600
+        scale = min(1.0, max_w / float(sw))
+        disp_w = max(320, int(round(sw * scale)))
+        disp_h = max(240, int(round(sh * scale)))
+    else:
+        disp_w, disp_h = compute_display_size(
+            frame_width,
+            frame_height,
+            preferred_width=preferred_width,
+            preferred_height=preferred_height,
+            screen_size=screen,
+        )
     flags = cv2.WINDOW_NORMAL | getattr(cv2, "WINDOW_KEEPRATIO", 0)
     cv2.namedWindow(window_title, flags)
     cv2.resizeWindow(window_title, disp_w, disp_h)
+    if fullscreen:
+        cv2.setWindowProperty(window_title, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
     return disp_w, disp_h
 
 

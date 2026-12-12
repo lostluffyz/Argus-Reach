@@ -105,8 +105,18 @@ exec > >(tee -a "${LOG_FILE}") 2>&1
 if [[ "${CHECK_ONLY}" -eq 0 ]]; then
   MISSING_APT=()
   for pkg in "${APT_PACKAGES[@]}"; do
-    if command -v dpkg >/dev/null 2>&1 && ! dpkg -s "${pkg}" >/dev/null 2>&1; then
-      MISSING_APT+=("${pkg}")
+    if command -v dpkg >/dev/null 2>&1; then
+      if [[ "${pkg}" == "libglib2.0-0" ]]; then
+        if dpkg -s libglib2.0-0 >/dev/null 2>&1 || dpkg -s libglib2.0-0t64 >/dev/null 2>&1; then
+          continue
+        elif apt-cache show libglib2.0-0t64 >/dev/null 2>&1; then
+          MISSING_APT+=("libglib2.0-0t64")
+          continue
+        fi
+      fi
+      if ! dpkg -s "${pkg}" >/dev/null 2>&1; then
+        MISSING_APT+=("${pkg}")
+      fi
     fi
   done
 

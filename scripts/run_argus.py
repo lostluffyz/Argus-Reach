@@ -5,6 +5,7 @@ from collections import deque
 import getpass
 import json
 from pathlib import Path
+import platform
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -269,17 +270,22 @@ def run_argus(
     if getattr(args, "gaze_backend", None) is None:
         args.gaze_backend = "gazenet_v4_onnx" if args.profile == "desktop" and args.mode == "communication" and not args.demo else "geometric"
 
+    if str(getattr(args, "reach_profile", "") or "").startswith("pi4") or platform.machine().lower() in ("aarch64", "arm64"):
+        args.profile = "pi"
+
     if args.profile == "pi":
         pi_cfg = PiDeploymentConfig.from_json(args.config) if args.config.is_file() else PiDeploymentConfig()
         n_threads = int(getattr(args, "threads", None) or pi_cfg.cpu_threads)
         configure_bounded_cpu_threads(n_threads)
         hand_hz, eye_hz = pi_cfg.hand_infer_hz, pi_cfg.eye_infer_hz
+        ui_render_hz = float(getattr(pi_cfg, "ui_render_hz", 15.0) or 15.0)
         cam_idx, cam_w, cam_h, cam_fps = pi_cfg.camera_index, pi_cfg.camera_width, pi_cfg.camera_height, pi_cfg.camera_target_fps
         fourcc, buf_sz = pi_cfg.camera_fourcc, pi_cfg.camera_buffer_size
     else:
         n_threads = int(getattr(args, "threads", None) or 4)
         configure_bounded_cpu_threads(n_threads)
         hand_hz, eye_hz = 25.0, 25.0
+        ui_render_hz = 30.0
         cam_idx, cam_w, cam_h, cam_fps = None, 640, 480, 30
         fourcc, buf_sz = "MJPG", 1
     if reach_profile is not None:
@@ -918,6 +924,7 @@ def run_argus(
     last_t = time.monotonic()
     last_hand_t = -1e9
     last_eye_t = -1e9
+    last_render_t = -1e9
     last_gaze_ms = None
     last_hb_t = -1e9
     last_hand_pred = None
@@ -1752,66 +1759,68 @@ def run_argus(
                 if guided_hand_active and guided_hand_idx < len(GUIDED_HAND_SEQUENCE):
                     g_prompt = f"GUIDED HAND TEST ({guided_hand_idx + 1}/7): Show '{GUIDED_HAND_SEQUENCE[guided_hand_idx]}' ({guided_hand_samples}/20)"
 
-                win_w, win_h = cached_win_size
-                xform = DisplayViewportTransform(disp_w, disp_h, win_w, win_h)
-                canvas = render_unified_argus_frame(
-                    ctrl,
-                    health,
-                    width=disp_w,
-                    height=disp_h,
-                    cursor_xy=cursor_for_ui,
-                    raw_gaze_xy=last_raw_gaze_xy,
-                    tracking_state=track_for_ui,
-                    input_mode="MOUSE" if use_mouse else "GAZE",
-                    eye_state_txt=last_eye_txt,
-                    hand_label_txt=last_hand_pred.gesture.value if last_hand_pred else "NO_HAND",
-                    hand_conf=last_hand_conf,
-                    hand_raw_txt=last_hand_raw,
-                    hand_rejected_reason=last_hand_rejected_reason,
-                    hand_handedness=last_hand_handedness,
-                    hand_handedness_conf=last_hand_handedness_conf,
-                    kb_mobility_active=use_kb_mobility,
-                    hand_top3=last_hand_top3,
-                    gaze_dir_txt=last_gaze_txt,
-                    fps=fps_val,
-                    latency_ms=last_gaze_ms if last_gaze_ms is not None else step_ms,
-                    rss_mb=rss_mb,
-                    camera_preview=annotated_preview,
-                    demo_banner=DEMO_LABEL if args.demo else None,
-                    calib_overlay_prompt=cal_overlay,
-                    calib_wizard_summary=cal_wizard_summary,
-                    guided_hand_prompt=g_prompt,
-                    viewport_transform=xform,
-                    camera_status=camera_label(camera),
-                    patient_camera_active=bool(cam_ok and frame is not None and frame.is_valid),
-                    gaze_detail=last_angle_text + f" | {ctrl.patient_ui.gaze_blocked_reason or cal_grade}",
-                )
-                if diag_overlay_on:
-                    eg = last_eye_geom
-                    iris_s = f"({eg.iris_rel_x:.3f}, {eg.iris_rel_y:.3f})" if (eg and eg.iris_rel_x is not None and eg.iris_rel_y is not None) else "N/A"
-                    vis_s = f"L={'OK' if (eg and eg.left_ear is not None) else 'NO'} R={'OK' if (eg and eg.right_ear is not None) else 'NO'}"
-                    yp_s = f"({last_raw_yp[0]:+.3f}, {last_raw_yp[1]:+.3f})" if last_raw_yp else "N/A"
-                    cal_xy_s = f"({cursor_for_ui[0]:.3f}, {cursor_for_ui[1]:.3f})" if cursor_for_ui else "N/A"
-                    d4_on = active_discrete_classifier is not None
-                    dp = last_d4_pred
-                    pred_age_ms = round(max(0.0, now_s - last_pred_ts_s) * 1000.0, 1) if last_pred_ts_s > 0 else -1.0
-                    lines = [
-                        f"[F3/I] LIVE GAZE DIAGNOSTIC ({gaze_eng.active_backend})",
-                        f"Face: {'YES' if last_face_detected else 'NO'} | Eyes: {vis_s} | State: {last_eye_txt}",
-                        f"Raw yaw/pitch: {yp_s} | Iris X/Y: {iris_s}",
-                        f"Calibrated X/Y: {cal_xy_s} | Profile: {active_user_id}",
-                        f"Cal ID: {scr_geom} {cam_sig[:28]}",
-                        f"Discrete Clf: {'YES (' + active_discrete_classifier.name + ')' if d4_on else 'NO'}",
-                        f"Target: {dp.label if dp else 'N/A'} | Conf: {f'{dp.confidence:.2f} (m={dp.margin:.2f})' if dp else 'N/A'}",
-                        f"Status: {'ACCEPTED' if (dp and dp.accepted) else 'REJECTED'} | Reason: {dp.reason if dp else (ctrl.patient_ui.gaze_blocked_reason or 'no_pred')}",
-                        f"Pred Age: {pred_age_ms:.1f} ms | Layout Approved: {bool(layout_approvals.get('reach_focus4_approved'))} (allowed={ctrl.patient_ui.allow_gaze_selection})",
-                        f"State: {ctrl.patient_ui.selection_state} | Dwell: {ctrl.patient_ui.dwell_elapsed_s:.2f}s / {ctrl.patient_ui.dwell_seconds:.2f}s | Hovered: {ctrl.patient_ui.hovered_label}",
-                    ]
-                    cv2.rectangle(canvas, (14, 14), (min(disp_w - 14, 680), 28 + 22 * len(lines)), (14, 18, 24), -1)
-                    cv2.rectangle(canvas, (14, 14), (min(disp_w - 14, 680), 28 + 22 * len(lines)), (90, 210, 255), 1)
-                    for idx_l, txt_l in enumerate(lines):
-                        cv2.putText(canvas, txt_l, (24, 38 + idx_l * 22), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (235, 245, 255), 1, cv2.LINE_AA)
-                cv2.imshow(WINDOW_TITLE, canvas)
+                if (now_s - last_render_t) >= (1.0 / max(1.0, ui_render_hz)):
+                    last_render_t = now_s
+                    win_w, win_h = cached_win_size
+                    xform = DisplayViewportTransform(disp_w, disp_h, win_w, win_h)
+                    canvas = render_unified_argus_frame(
+                        ctrl,
+                        health,
+                        width=disp_w,
+                        height=disp_h,
+                        cursor_xy=cursor_for_ui,
+                        raw_gaze_xy=last_raw_gaze_xy,
+                        tracking_state=track_for_ui,
+                        input_mode="MOUSE" if use_mouse else "GAZE",
+                        eye_state_txt=last_eye_txt,
+                        hand_label_txt=last_hand_pred.gesture.value if last_hand_pred else "NO_HAND",
+                        hand_conf=last_hand_conf,
+                        hand_raw_txt=last_hand_raw,
+                        hand_rejected_reason=last_hand_rejected_reason,
+                        hand_handedness=last_hand_handedness,
+                        hand_handedness_conf=last_hand_handedness_conf,
+                        kb_mobility_active=use_kb_mobility,
+                        hand_top3=last_hand_top3,
+                        gaze_dir_txt=last_gaze_txt,
+                        fps=fps_val,
+                        latency_ms=last_gaze_ms if last_gaze_ms is not None else step_ms,
+                        rss_mb=rss_mb,
+                        camera_preview=annotated_preview,
+                        demo_banner=DEMO_LABEL if args.demo else None,
+                        calib_overlay_prompt=cal_overlay,
+                        calib_wizard_summary=cal_wizard_summary,
+                        guided_hand_prompt=g_prompt,
+                        viewport_transform=xform,
+                        camera_status=camera_label(camera),
+                        patient_camera_active=bool(cam_ok and frame is not None and frame.is_valid),
+                        gaze_detail=last_angle_text + f" | {ctrl.patient_ui.gaze_blocked_reason or cal_grade}",
+                    )
+                    if diag_overlay_on:
+                        eg = last_eye_geom
+                        iris_s = f"({eg.iris_rel_x:.3f}, {eg.iris_rel_y:.3f})" if (eg and eg.iris_rel_x is not None and eg.iris_rel_y is not None) else "N/A"
+                        vis_s = f"L={'OK' if (eg and eg.left_ear is not None) else 'NO'} R={'OK' if (eg and eg.right_ear is not None) else 'NO'}"
+                        yp_s = f"({last_raw_yp[0]:+.3f}, {last_raw_yp[1]:+.3f})" if last_raw_yp else "N/A"
+                        cal_xy_s = f"({cursor_for_ui[0]:.3f}, {cursor_for_ui[1]:.3f})" if cursor_for_ui else "N/A"
+                        d4_on = active_discrete_classifier is not None
+                        dp = last_d4_pred
+                        pred_age_ms = round(max(0.0, now_s - last_pred_ts_s) * 1000.0, 1) if last_pred_ts_s > 0 else -1.0
+                        lines = [
+                            f"[F3/I] LIVE GAZE DIAGNOSTIC ({gaze_eng.active_backend})",
+                            f"Face: {'YES' if last_face_detected else 'NO'} | Eyes: {vis_s} | State: {last_eye_txt}",
+                            f"Raw yaw/pitch: {yp_s} | Iris X/Y: {iris_s}",
+                            f"Calibrated X/Y: {cal_xy_s} | Profile: {active_user_id}",
+                            f"Cal ID: {scr_geom} {cam_sig[:28]}",
+                            f"Discrete Clf: {'YES (' + active_discrete_classifier.name + ')' if d4_on else 'NO'}",
+                            f"Target: {dp.label if dp else 'N/A'} | Conf: {f'{dp.confidence:.2f} (m={dp.margin:.2f})' if dp else 'N/A'}",
+                            f"Status: {'ACCEPTED' if (dp and dp.accepted) else 'REJECTED'} | Reason: {dp.reason if dp else (ctrl.patient_ui.gaze_blocked_reason or 'no_pred')}",
+                            f"Pred Age: {pred_age_ms:.1f} ms | Layout Approved: {bool(layout_approvals.get('reach_focus4_approved'))} (allowed={ctrl.patient_ui.allow_gaze_selection})",
+                            f"State: {ctrl.patient_ui.selection_state} | Dwell: {ctrl.patient_ui.dwell_elapsed_s:.2f}s / {ctrl.patient_ui.dwell_seconds:.2f}s | Hovered: {ctrl.patient_ui.hovered_label}",
+                        ]
+                        cv2.rectangle(canvas, (14, 14), (min(disp_w - 14, 680), 28 + 22 * len(lines)), (14, 18, 24), -1)
+                        cv2.rectangle(canvas, (14, 14), (min(disp_w - 14, 680), 28 + 22 * len(lines)), (90, 210, 255), 1)
+                        for idx_l, txt_l in enumerate(lines):
+                            cv2.putText(canvas, txt_l, (24, 38 + idx_l * 22), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (235, 245, 255), 1, cv2.LINE_AA)
+                    cv2.imshow(WINDOW_TITLE, canvas)
                 key = cv2.waitKeyEx(1) if hasattr(cv2, "waitKeyEx") else cv2.waitKey(1)
                 loop_dt = time.monotonic() - now_s
                 if loop_dt < 0.015:

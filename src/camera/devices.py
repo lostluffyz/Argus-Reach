@@ -128,6 +128,12 @@ def choose_camera(
                 "refusing silent fallback to another camera."
             )
         for device in devices:
+            if device.status == "CAPTURE" and "usb" in device.bus.lower():
+                return device
+        for device in devices:
+            if device.status == "CAPTURE" and "isp" not in device.name.lower():
+                return device
+        for device in devices:
             if device.status == "CAPTURE":
                 return device
         detail = ", ".join(f"{device.node}={device.status}" for device in devices)
